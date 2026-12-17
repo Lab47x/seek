@@ -450,7 +450,7 @@ describe('compact stream readers', () => {
       .toBe('finish')
   })
 
-  it('assembles the same blocks, usage, finish, and replay state as the expanded members', () => {
+  it.each([true, false])('assembles the same blocks, usage, finish and replay state as expanded members (valid IDs: %s)', (valid) => {
     const accumulator = new AssistantStreamAccumulator()
     const chunks: readonly StreamChunk[] = [
       { type: 'block-start', index: 0, blockType: 'reasoning' },
@@ -462,22 +462,22 @@ describe('compact stream readers', () => {
       { type: 'tool-call-delta', index: 2, id: brandString<ToolCallId>('call-1'), name: 'read', argumentsDelta: '' },
       { type: 'tool-call-delta', index: 2, id: brandString<ToolCallId>('call-1'), argumentsDelta: '{"path":' },
       { type: 'tool-call-delta', index: 2, id: brandString<ToolCallId>('call-1'), argumentsDelta: '"a"}' },
-      { type: 'tool-call-delta', index: 3, id: brandString<ToolCallId>(''), argumentsDelta: '{}' },
+      { type: 'tool-call-delta', index: 3, id: brandString<ToolCallId>(valid ? 'call-2' : ''), ...(valid ? { name: 'list' } : {}), argumentsDelta: '{}' },
       { type: 'usage', usage: { inputTokens: 3, outputTokens: 2 } },
       { type: 'finish', reason: { kind: 'tool-calls' }, replayState: { response: { id: 'r' } } },
     ]
     for (const [index, chunk] of chunks.entries()) accumulator.push({ time: 1_000 + index, chunk })
     const stream = accumulator.snapshot()
-    expect(stream.filter(record => record.type !== 'chunk')).toHaveLength(4)
+    expect(stream.filter(record => record.type !== 'chunk')).toHaveLength(valid ? 5 : 4)
 
     const expanded = new BlockAssembler()
     for (const member of expandAssistantStream(stream)) expanded.push(member.chunk)
     const assembled = assembleAssistantStream(stream)
 
     expect(assembled.blocks()).toStrictEqual(expanded.blocks())
-    expect(assembled.blocks().map(block => block.type)).toStrictEqual(['reasoning', 'text', 'tool-call', 'tool-call'])
+    expect(assembled.blocks().map(block => block.type)).toStrictEqual(valid ? ['reasoning', 'text', 'tool-call', 'tool-call'] : ['reasoning', 'text'])
     expect(assembled.usage).toStrictEqual({ inputTokens: 3, outputTokens: 2 })
-    expect(assembled.finish).toStrictEqual({ kind: 'tool-calls' })
+    expect(assembled.finish).toMatchObject(valid ? { kind: 'tool-calls' } : { kind: 'error', failure: { code: 'MALFORMED_RESPONSE' } })
     expect(assembled.replayState).toStrictEqual(expanded.replayState)
 
     const reused = new BlockAssembler()

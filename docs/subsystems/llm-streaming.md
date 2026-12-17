@@ -400,7 +400,7 @@ declare class BlockAssembler {
   push(chunk: StreamChunk): void;
   /**
    * Assemble all blocks seen so far, in stream order.
-   * @returns one block per seen index, except that max-token truncation drops
+   * @returns one block per seen index, except that failure and max-token truncation drop
    *   tool calls that cannot be executed safely; an open block assembles from
    *   its accumulated deltas (an unknown block type never closed by `block-end` throws).
    */
@@ -415,7 +415,7 @@ declare class BlockAssembler {
   interruptedBlocks(): ContentBlock[];
   /** Usage from the `usage` chunk; undefined until one arrives. */
   get usage(): TokenUsage | undefined;
-  /** Finish reason from the `finish` chunk; `{kind: 'stop'}` when the stream ended without one. */
+  /** A malformed batch fails the entire attempt before dispatch, including streams without a finish chunk. */
   get finish(): FinishReason;
   /**
    * Replay metadata from the terminal finish chunk, if any, with per-block
@@ -1281,6 +1281,25 @@ The provider topology changed: an adapter registered or unregistered routes, or 
 ```
 
 Source: [`packages/llm/llm/src/types.ts`](../../packages/llm/llm/src/types.ts)
+
+<a id="llmdispatch--waterfall"></a>
+
+#### `llm/dispatch` — waterfall
+
+Observe or gate a single physical attempt after route and tool projection, inside the adapter failure boundary. A replay skipping the adapter never incurs an additional charge. Treat the projected request as immutable.
+
+```ts cordis-catalog
+/**
+ * Observe or gate a single physical attempt after route and tool projection,
+ * inside the adapter failure boundary. A replay skipping the adapter never
+ * incurs an additional charge. Treat the projected request as immutable.
+ * @param request - final adapter options and the exact model capabilities resolved for this attempt.
+ * @mode waterfall
+ */
+'llm/dispatch'(this: LlmRuntime, request: { options: GenerateOptions; model: LlmResolvedModelInfo }, next: () => AsyncIterable<StreamChunk>): AsyncIterable<StreamChunk>
+```
+
+Source: [`packages/llm/llm/src/index.ts`](../../packages/llm/llm/src/index.ts)
 
 <a id="llmmodels-updated--emit"></a>
 

@@ -1,6 +1,8 @@
 /** Git working-tree snapshots, tree diffs, and ignore checks through the subprocess capability. */
 import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
+import { FsError } from '@deepseek-ai/dsh-fs'
+import type { WorkspaceDelta } from './types.ts'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { parseNumstat, type NumstatEntry } from './numstat.ts'
 import { canonicalPath, isInside, toPosix } from './paths.ts'
@@ -149,9 +151,10 @@ export async function locateGitWorkspace(
  * @param git - command runner.
  * @param workspace - addressed repository.
  * @param signal - cancellation.
+ * @param complete - fail on unreadable worktree entries when certifying a phase.
  * @returns the tree object id.
  */
-export async function snapshotTree(git: GitRunner, workspace: GitWorkspace, signal: AbortSignal): Promise<string> {
+export async function snapshotTree(git: GitRunner, workspace: GitWorkspace, signal: AbortSignal, complete = false): Promise<string> {
   const scratch = await mkdtemp(join(workspace.scratch, 'index-'))
   try {
     const index = join(scratch, 'index')
@@ -164,7 +167,7 @@ export async function snapshotTree(git: GitRunner, workspace: GitWorkspace, sign
     const pathspec = workspace.excludes.length === 0 ? [] : ['--', '.', ...workspace.excludes.map(path => `:(exclude)${path}`)]
     const added = await git.run(['add', '--all', '--ignore-errors', ...pathspec], { cwd: workspace.root, env, signal })
     /* v8 ignore next -- git reports a skipped unreadable file only on hosts whose permissions the tests can revoke. */
-    if (added.exitCode !== 1) ok(added, `git add in ${workspace.root}`)
+    if (complete || added.exitCode !== 1) ok(added, `git add in ${workspace.root}`)
     return ok(await git.run(['write-tree'], { cwd: workspace.root, env, signal }), 'git write-tree').stdout.trim()
   } finally {
     await rm(scratch, { recursive: true, force: true })
@@ -240,6 +243,36 @@ export async function diffTrees(
 }
 
 /**
+ * Read every changed path and both Git versions without rename heuristics.
+ * @param git - command runner.
+ * @param workspace - repository and private object store.
+ * @param before - starting tree.
+ * @param after - ending tree.
+ * @param signal - checkpoint cancellation.
+ * @returns all changes, or undefined for incomplete evidence.
+ */
+export async function checkpointDelta(
+  git: GitRunner, workspace: GitWorkspace, before: string, after: string, signal: AbortSignal,
+): Promise<WorkspaceDelta[] | undefined> {
+  if (before === after) return []
+  const result = await git.run(['diff-tree', '-r', '--no-renames', '--no-abbrev', '-z', '--raw', before, after], {
+    cwd: workspace.root, env: workspace.env, signal,
+  })
+  if (result.exitCode !== 0 || result.truncated || !result.stdout.endsWith('\0')) return undefined
+  const fields = result.stdout.split('\0')
+  const changes: WorkspaceDelta[] = []
+  for (let i = 0; i < fields.length - 1; i += 2) {
+    const path = fields[i + 1]
+    const match = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [ADMT]$/.exec(fields[i] ?? '')
+    if (!path || !match || path.includes('�')) return undefined
+    const [, beforeMode, afterMode, from, to] = match
+    if (!beforeMode || !afterMode || from?.length !== before.length || to?.length !== after.length) return undefined
+    changes.push({ path, beforeMode, afterMode, before: /^0+$/.test(from) ? null : from, after: /^0+$/.test(to) ? null : to })
+  }
+  return changes
+}
+
+/**
  * Work-tree directories the index records as gitlinks: nested repositories and
  * submodules, whose contents snapshots never descend into and `check-ignore`
  * refuses to classify.
@@ -250,6 +283,7 @@ export async function diffTrees(
  */
 export async function gitlinkPaths(git: GitRunner, workspace: GitWorkspace, signal: AbortSignal): Promise<Set<string>> {
   const result = ok(await git.run(['ls-files', '-z', '--stage'], { cwd: workspace.root, env: workspace.env, signal }), 'git ls-files')
+  if (result.truncated) throw new FsError('The Git index listing exceeded the output limit.', 'FS_TOO_LARGE')
   const links = new Set<string>()
   for (const entry of result.stdout.split('\0')) {
     if (entry.startsWith('160000 ')) links.add(entry.slice(entry.indexOf('\t') + 1))

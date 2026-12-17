@@ -94,6 +94,7 @@ async function loadReadChunks(
 export function applyReadTool(ctx: Context, caps: ReadToolCaps, selection: CallFileSelection): void {
   ctx.tools.register(defineTool({
     name: 'read',
+    planSafe: true,
     guidance: {
       order: 'TOOL_READ',
       text: 'Use the read tool — not shell commands like cat, sed, head, or tail — to inspect text files. Use offset and limit to read a line range or continue a large file.',

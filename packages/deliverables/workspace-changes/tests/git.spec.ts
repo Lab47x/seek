@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
-import { GitRunner, blobText, diffTrees, ignoredPaths, locateGitWorkspace, snapshotTree, treeBlob } from '../src/git.ts'
+import { GitRunner, blobText, diffTrees, gitlinkPaths, ignoredPaths, locateGitWorkspace, snapshotTree, treeBlob } from '../src/git.ts'
 import { TurnRecorder } from '../src/recorder.ts'
 import { type SessionId } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
@@ -64,6 +64,20 @@ describe('GitRunner', () => {
 })
 
 describe('snapshots and diffs', () => {
+  it('refuses a partial index even when its retained entries contain no gitlink', async () => {
+    const cwd = await scratchDir('dsh-git-index-', cleanups)
+    git(cwd, 'init', '-q', '-b', 'main')
+    await writeFile(join(cwd, 'z.txt'), 'a file')
+    git(cwd, 'add', '-A')
+    git(cwd, 'commit', '-q', '-m', 'base')
+    git(cwd, 'update-index', '--add', '--cacheinfo', '160000', git(cwd, 'rev-parse', 'HEAD').trim(), 'a-link')
+    const { git: normal } = await runner()
+    const { git: tiny } = await runner({ timeoutMs: 30_000, outputMaxBytes: 60 })
+    const workspace = (await locateGitWorkspace(normal, cwd, objectsIn(await scratchDir('dsh-git-store-', cleanups)), signal))!
+    await expect(gitlinkPaths(normal, workspace, signal)).resolves.toEqual(new Set(['a-link']))
+    await expect(gitlinkPaths(tiny, workspace, signal)).rejects.toMatchObject({ code: 'FS_TOO_LARGE' })
+  })
+
   it('snapshots a repository whose index holds unmerged entries without touching that index', async () => {
     const cwd = await scratchDir('dsh-git-conflict-', cleanups)
     git(cwd, 'init', '-q', '-b', 'main')

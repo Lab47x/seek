@@ -14,7 +14,7 @@
 import { ToolBatchExecutionError } from './registry.ts'
 import { TOOL_ABORTED_BEFORE_DISPATCH } from './contracts.ts'
 import type { ToolBatchInput, ToolBatchResult, ToolCallResult } from './registry.ts'
-import { createToolResultMessage, type ToolCallBlock } from '@deepseek-ai/dsh-llm'
+import { LlmError, createToolResultMessage, type ToolCallBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 import type { ToolExecutionInput, ToolExecutionMode, ToolExecutionResult, ToolRunContext } from './contracts.ts'
 import type { ScheduledToolDispatch, ToolExecutionPipeline } from './pipeline.ts'
@@ -56,12 +56,20 @@ export async function executeToolBatch(input: ToolBatchInput, pipeline: ToolExec
   if (maxParallelToolCalls !== undefined && (!Number.isInteger(maxParallelToolCalls) || maxParallelToolCalls < 1)) {
     throw new RangeError('maxParallelToolCalls must be a positive integer')
   }
+  const ids = new Set<string>()
+  for (const { id } of toolCalls) {
+    if (!id.trim() || ids.has(id)) {
+      throw new LlmError('Tool calls must have distinct, non-empty IDs. No tools ran.', 'MALFORMED_RESPONSE')
+    }
+    ids.add(id)
+  }
   const settlement = new BatchSettlement(input)
   try {
     // Inputs are distinct because tools/execute wrappers may replace `exec.signal`.
     const planned: PlannedCall[] = toolCalls.map(block => ({
       block,
       exec: {
+        batchSize: toolCalls.length,
         callId: block.id,
         name: block.name,
         arguments: parseArguments(block.arguments),
@@ -144,6 +152,10 @@ async function runGroup(
       const result = await pipeline.complete(slot.exec, slot)
       // oxlint-disable-next-line typescript/no-non-null-assertion -- bounded index
       settlement.commit(call!.block, result, callSeqs[committed])
+      if (result.error?.haltBatch) {
+        aborted = true
+        concluded = true
+      }
       concluded ||= result.concludesTurn === true
       committed++
     }
@@ -162,6 +174,7 @@ async function runGroup(
       case 'dispatch': {
         const promise = pipeline.dispatch(prepared.exec).then(
           (outcome) => {
+            if (outcome.result.error?.haltBatch) aborted = true
             slots[index] = { ...outcome, exec: prepared.exec }
             return index
           },

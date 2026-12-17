@@ -465,7 +465,7 @@ export async function fileOperation(
    */
   const publish = async (
     path: string, display: string, content: string | Uint8Array, mode: number | undefined,
-    options: { createIfAbsent?: boolean; existingDestination?: boolean; cancellable?: boolean } = {},
+    options: { createIfAbsent?: boolean; existingDestination?: boolean; cancellable?: boolean; recheck?: () => Promise<void> } = {},
   ): Promise<void> => {
     const cancellable = options.cancellable ?? true
     const check = (): void => { if (cancellable) checkAborted('write') }
@@ -498,6 +498,10 @@ export async function fileOperation(
       await handle.close()
       handle = undefined
       check()
+      if (options.recheck !== undefined) {
+        await options.recheck()
+        check()
+      }
       if (options.createIfAbsent === true) {
         try {
           await (hooks.linkFile ?? fs.link)(tempPath, path)
@@ -510,6 +514,7 @@ export async function fileOperation(
         } catch (error) {
           // A destination that disappeared during staging is recreated with the already-protected staged file.
           if (codeOf(error) !== 'ENOENT') throw error
+          if (options.recheck !== undefined) throw changed('write', display)
           await fs.rename(tempPath, path)
         }
       } else {
@@ -541,12 +546,18 @@ export async function fileOperation(
     }
   }
   /** Remove one file, returning the failure a delete throws and a move reports, or null once the file is gone. */
-  const remove = async (path: string, display: string): Promise<{
-    readonly code: 'FS_SANDBOX_DENIED' | 'FS_PERMISSION_DENIED' | 'FS_IO_ERROR'
+  const remove = async (path: string, display: string, version?: string): Promise<{
+    readonly code: 'FS_SANDBOX_DENIED' | 'FS_PERMISSION_DENIED' | 'FS_IO_ERROR' | 'FS_STALE_VERSION'
     readonly message: string
     readonly cause: unknown
   } | null> => {
     try {
+      if (version !== undefined) {
+        const current = await probe(path)
+        if (current === null || versionOf(current) !== version) {
+          return { code: 'FS_STALE_VERSION', message: changed('delete', display).message, cause: undefined }
+        }
+      }
       await (hooks.removeFile ?? fs.rm)(path)
       return null
     } catch (error) {
@@ -738,6 +749,7 @@ export async function fileOperation(
         : null
       await publish(path, display, content, existing === null ? undefined : Number(existing.mode & 0o777n), {
         createIfAbsent: expected?.kind === 'createIfAbsent',
+        ...expected?.kind === 'replaceIfVersion' ? { recheck: async () => { await writeTarget(path, display, expected) } } : {},
       })
       return result('write', { operation: existing === null ? 'create' : 'update', version: await versionAfter(path), before })
     }
@@ -749,7 +761,9 @@ export async function fileOperation(
       const { content: before, crlf } = await readForEdit(path, display)
       const after = literalEdit(before, edit, display)
       if (!fits(before.length + after.length)) throw tooLarge('edit', display)
-      await publish(path, display, restore(after, crlf), Number(existing.mode & 0o777n))
+      await publish(path, display, restore(after, crlf), Number(existing.mode & 0o777n), {
+        recheck: async () => { await requireFile(path, display, 'edit', versionOf(existing)) },
+      })
       return result('edit', { version: await versionAfter(path), before, after })
     }
     case 'load': {
@@ -762,14 +776,17 @@ export async function fileOperation(
     case 'store': {
       const { path, display, verb, content, crlf, version } = request
       const existing = await requireFile(path, display, verb, version)
-      await publish(path, display, restore(content, crlf), Number(existing.mode & 0o777n))
+      await publish(path, display, restore(content, crlf), Number(existing.mode & 0o777n), {
+        recheck: async () => { await requireFile(path, display, verb, version) },
+      })
       return result('store', { version: await versionAfter(path) })
     }
     case 'delete': {
       const { path, display, expected, basisMaxBytes } = request
-      await requireFile(path, display, 'delete', expected)
+      const existing = await requireFile(path, display, 'delete', expected)
       const before = await basis(path, basisMaxBytes)
       await hooks.inspectBeforeMutation?.(path)
+      await requireFile(path, display, 'delete', versionOf(existing))
       checkAborted('delete')
       const failure = await remove(path, display)
       if (failure !== null) throw fail(failure.code, failure.message, failure.cause)
@@ -790,10 +807,14 @@ export async function fileOperation(
       // After this checkpoint both effects complete and are reported, even if cancellation arrives.
       await publish(destination, destinationDisplay, stored, Number(sourceInfo.mode & 0o777n), {
         createIfAbsent: expected?.kind === 'createIfAbsent', existingDestination: existing !== null, cancellable: false,
+        recheck: async () => {
+          await requireFile(source, sourceDisplay, 'move', sourceVersion)
+          if (expected?.kind === 'replaceIfVersion') await writeTarget(destination, destinationDisplay, expected)
+        },
       })
       const operation = existing === null ? 'create' : 'update'
       const version = await versionAfter(destination)
-      const failure = await remove(source, sourceDisplay)
+      const failure = await remove(source, sourceDisplay, sourceVersion)
       const sourceFailure = failure === null ? null : { code: failure.code, message: failure.message }
       return result('move', { operation, version, before, sourceFailure })
     }

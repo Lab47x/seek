@@ -11,18 +11,20 @@
 import { homedir, tmpdir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import type {} from '@deepseek-ai/dsh-agent'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-user-approval'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-subprocess'
-import type {} from '@deepseek-ai/dsh-tools'
+import type { ToolExecutionFailure } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-working-directory'
-import type { FsTarget } from '@deepseek-ai/dsh-fs'
+import { FsError, type FsTarget } from '@deepseek-ai/dsh-fs'
 import { GitRunner } from './git.ts'
 import { TurnRecorder } from './recorder.ts'
 import type { WorkspaceChanges } from './types.ts'
 
 export type {
-  WorkspaceChangedFile, WorkspaceChanges, WorkspaceChangesSummary, WorkspaceDiffHunk, WorkspaceFileDiff,
+  CheckoutId, WorkspaceDelta, WorkspaceCheckpoint, WorkspaceChangedFile, WorkspaceChanges,
+  WorkspaceChangesSummary, WorkspaceDiffHunk, WorkspaceFileDiff,
 } from './types.ts'
 
 /** Stable Loader identity. */
@@ -33,6 +35,8 @@ export const inject = ['subprocess', 'fs']
 
 /** Snapshot, capture, and comparison bounds. Invalid values fail plugin load. */
 export interface Config {
+  /** Require a fresh root decision for each tool with possible side effects. */
+  askBeforeEffects?: boolean
   /** Milliseconds one git command may run before the turn's record is abandoned. */
   timeoutMs: number
   /** Bytes of git output retained per command; a larger diff listing abandons the record. */
@@ -50,6 +54,7 @@ export interface Config {
 
 /** Schemastery validation for {@link Config}. */
 export const Config: z<Config> = z.object({
+  askBeforeEffects: z.boolean().default(false),
   timeoutMs: z.number().default(3_000),
   outputMaxBytes: z.number().default(8 * 1024 * 1024),
   maxFiles: z.number().default(500),
@@ -115,11 +120,15 @@ export function apply(ctx: Context, config: Config): void {
     lifetime.abort()
     await Promise.all([...recorders.keys()].map(forget))
   })
+  const mutationChecks = new WeakMap<object, string>()
   const service: WorkspaceChanges = {
+    guardMutation: (actor, expected) => { mutationChecks.set(actor, expected) },
+    checkpoint: (id, signal, prior) => byId.get(id)?.checkpoint(signal, prior) ?? Promise.resolve(undefined),
     summary: (sessionId, seq) => byId.get(sessionId)?.summary(seq),
     diff: (sessionId, seq, index, signal) => byId.get(sessionId)?.diff(seq, index, signal) ?? Promise.resolve(undefined),
   }
   ctx.provide('workspaceChanges', service)
+  if (config.askBeforeEffects) installEffectPolicy(ctx, service)
   let runner: Promise<GitRunner | null> | undefined
   const gitRunner = (): Promise<GitRunner | null> => {
     runner ??= resolveGit(ctx, lifetime.signal).then((executable) => {
@@ -160,7 +169,12 @@ export function apply(ctx: Context, config: Config): void {
     await recorders.get(agent.session)?.stopping(turn)
   })
   const capture = async (target: FsTarget, actor: object | undefined): Promise<void> => {
-    const recorder = actor === undefined ? undefined : mutations.get(actor)
+    if (actor === undefined) return
+    const expected = mutationChecks.get(actor)
+    if (expected !== undefined && ctx.fs.processPath(target) !== expected) {
+      throw new FsError('The resolved edit target differs from the assigned file.', 'FS_PERMISSION_DENIED')
+    }
+    const recorder = mutations.get(actor)
     if (recorder === undefined) return
     recorder.capture(ctx.fs.processPath(target))
     await recorder.settled()
@@ -187,6 +201,83 @@ export function apply(ctx: Context, config: Config): void {
     if (recorder !== undefined) {
       mutations.set(exec, recorder)
       await recorder.settled()
+    }
+    return next()
+  })
+}
+
+function refused(message: string, approvalCode?: 'APPROVAL_REJECTED' | 'APPROVAL_CANCELLED' | 'APPROVAL_UNAVAILABLE'): ToolExecutionFailure {
+  const info = approvalCode ? { name: 'ApprovalError', code: approvalCode } : { name: 'EffectPolicyError', code: 'EFFECT_WITHHELD' }
+  return {
+    isError: true, content: [{ type: 'text', text: message }],
+    error: { message, info },
+  }
+}
+
+function authority(ctx: Context, actor: Agent | undefined): Agent | undefined {
+  const seen = new Set<Session>()
+  while (actor && actor.session.header.origin === 'subagent') {
+    const { session } = actor
+    if (seen.has(session) || !session.header.parentSession) return
+    seen.add(session)
+    actor = ctx.get('agents')?.get(session.header.parentSession)
+  }
+  return actor
+}
+
+/** Only the exact frozen call may proceed. A denial covers other tools and descendants. */
+function installEffectPolicy(ctx: Context, service: WorkspaceChanges): void {
+  const revisions = new WeakMap<Session, number>()
+  ctx.on('session/event', (session, event) => {
+    if (event.type === 'approval/policy' || event.type === 'workspace-root/change' || ['sandbox/mode'].includes(event.type)
+      || event.type === 'turn/end' || event.type === 'user/message' && event.data.source.kind === 'user'
+      || event.type === 'approval/decided' && event.data.outcome !== 'allowed-once') {
+      revisions.set(session, event.seq)
+    }
+  })
+  ctx.on('tools/execute', async (exec, next) => {
+    if (exec.definition?.planSafe === true || exec.definition?.delegatesEffects) return next()
+    const owner = authority(ctx, exec.agent)
+    const approval = ctx.get('approval')
+    if (!owner || !approval || !approval.canRequestEffect(owner.session)) {
+      return refused('A new user request and an interactive approval are required for this operation.')
+    }
+    const args = exec.arguments
+    if (exec.host || (args && typeof args === 'object' && 'run_in_background' in args && args.run_in_background)) {
+      return refused('Remote and background operations cannot use a local one-time approval.')
+    }
+    if (args && typeof args === 'object' && ('workdir' in args || 'sandbox_permissions' in args)) {
+      return refused('Run the operation in the approved workspace under its current sandbox policy.')
+    }
+    const session = owner.session
+    const caller = exec.agent?.session
+    if (!caller) return refused('Missing task owner.')
+    const callerRevision = revisions.get(caller)
+    const revision = revisions.get(session)
+    const current = () => !exec.signal.aborted && revision === revisions.get(session)
+      && callerRevision === revisions.get(caller)
+      && authority(ctx, exec.agent) === owner && approval.canRequestEffect(session)
+    const before = await service.checkpoint?.(session.id, exec.signal)
+    if (!before || !current()) return refused('A current Git checkout and an active turn are required for approval.')
+    const inScope = () => (ctx.get('workingDirectory')?.get(caller) ?? caller.header.cwd) === before.cwd
+    if (!inScope()) return refused('The caller is outside the approved workspace.')
+    const actor = exec.agent === owner ? 'Lead' : 'Worker'
+    const reason = `${actor} · ${exec.name} · ${before.cwd} · ${before.base.slice(0, 12)} / ${before.tree.slice(0, 12)}`
+    const command = args && typeof args === 'object' && 'command' in args ? args.command : undefined
+    const details = exec.name === 'bash' && typeof command === 'string' && exec.agent === owner
+      ? reason : reason + '\n' + JSON.stringify(args)
+    const answer = await approval.request({
+      agent: owner, toolName: exec.name, callId: exec.callId, signal: exec.signal, reason,
+      displayReason: { en: details },
+    })
+    if (answer === 'rejected') return refused('Operation declined. Do not retry through another tool.', 'APPROVAL_REJECTED')
+    if (answer === 'cancelled') return refused('Approval cancelled. The operation did not run.', 'APPROVAL_CANCELLED')
+    if (answer !== 'allowed-once') return refused('Approval unavailable. The operation did not run.', 'APPROVAL_UNAVAILABLE')
+    if (!current()) return refused('Approval expired. The operation did not run.')
+    const after = await service.checkpoint?.(session.id, exec.signal)
+    if (!current() || !inScope() || !after || before.checkout !== after.checkout || before.cwd !== after.cwd
+      || before.base !== after.base || before.tree !== after.tree) {
+      return refused('The task or checkout changed during approval. The operation did not run.')
     }
     return next()
   })

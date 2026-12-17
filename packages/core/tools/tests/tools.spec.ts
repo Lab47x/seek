@@ -68,6 +68,38 @@ const echoTool = defineTool({
 })
 
 describe('ToolRuntime', () => {
+  it.each([['a', 'a'], ['ok', ' ']])('rejects ambiguous call IDs %s / %s before policy or body', async (a, b) => {
+    const ctx = await setup()
+    const seen: string[] = []
+    try {
+      ctx.tools.register(echoTool)
+      ctx.on('tools/pre-execute', (exec, next) => {
+        seen.push(exec.callId)
+        return next()
+      })
+      const calls = [a, b].map(id => ({ type: 'tool-call' as const, id: brandString<ToolCallId>(id), name: 'echo', arguments: '{}' }))
+      await expect(ctx.tools.execute({ calls, signal: AbortSignal.timeout(1000) })).rejects.toThrow('distinct, non-empty')
+      expect(seen).toEqual([])
+    } finally { await ctx.fiber.dispose() }
+  })
+
+  it('pairs the rest of a batch without further dispatch after a terminal refusal', async () => {
+    const ctx = await setup()
+    const seen: string[] = []
+    try {
+      ctx.tools.register(echoTool)
+      ctx.on('tools/execute', async (exec) => {
+        seen.push(exec.callId)
+        return { isError: true, error: { message: 'paused', haltBatch: true }, content: [] }
+      })
+      const calls = ['a', 'b'].map(id => ({ type: 'tool-call' as const, id: brandString<ToolCallId>(id), name: 'echo', arguments: '{}' }))
+      const batch = await ctx.tools.execute({ calls, signal: AbortSignal.timeout(1000) })
+      expect(batch.concluded).toBe(true)
+      expect(batch.results.map(r => r.callId)).toEqual(['a', 'b'])
+      expect(seen).toEqual(['a'])
+    } finally { await ctx.fiber.dispose() }
+  })
+
   it.each([{ mode: 'ptc' }, { maxParallelSubCalls: 4 }])('rejects removed execution configuration %j during plugin mounting', async (config) => {
     const ctx = new Context()
     try {

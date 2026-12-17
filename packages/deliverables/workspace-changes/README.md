@@ -25,6 +25,8 @@ This plugin summarizes which files each top-level turn changed, with per-file li
 <a id="use-this-package"></a>
 ## Use this package
 
+Web enables `askBeforeEffects`. Each local effect requires a one-time lead decision tied to the call and the current Git checkout. The host compares the directory, checkout, commit and working tree again after approval. Remote or detached execution and missing snapshots fail closed. Trusted inspection and orchestration whose effects each pass through the same tool checks need no separate prompt.
+
 The shipped Web bundle mounts this plugin. Mount it in any composition with the `subprocess` capability and a git executable on the Host:
 
 ```yaml
@@ -48,6 +50,8 @@ After a `write`, `edit`, or mutating `str_replace_editor` call resolves its targ
 The recorder follows each Host move of the Session's directory: a turn that starts after a Session entered a worktree is snapshotted in that checkout and lists paths relative to it, and a turn already open keeps the directory it started in. Each file carries a durable `path` — relative to the working directory inside it, absolute elsewhere — and a `display` path used for ordering and labels: the relative path, a `../` path for repository files above the working directory, a `~` path under the home directory, otherwise the absolute path. Files sort by `display` in code-unit order, which lists parent and absolute paths before the working directory's own files. The `workspace/changes` event carries only the turn number; `ctx.workspaceChanges.summary(sessionId, seq)` returns the summary the event with that sequence announced, or undefined once the Session is disposed or when this Host process never recorded it. `ctx.workspaceChanges.diff(sessionId, seq, index, signal)` compares the listed file at that index: hunks with three context lines from the two snapshot trees or the two copies, `binary` for a side git reported as binary or that holds a NUL byte, `oversized` for a side larger than `maxFileBytes`. A line comparison that runs longer than `diffTimeoutMs` degrades to one hunk replacing every line, marked `coarse`. A conversation reopened after a Host restart therefore has no card, and no comparison, for its earlier turns.
 
 The intent listeners capture every add, update, delete, and move target of `apply_patch` after policy admission and before provider mutation; a move captures both ends. Review compares each path against its first baseline and lists net changes, including the completed effects of a stopped patch. Calls bound to a non-local tool environment are not captured, because they change that environment's files rather than the Session directory.
+
+For a live lead, `workspaceChanges.checkpoint` records the local checkout identity, HEAD and Git tree. Passing a previous tree returns paths, file modes and blob IDs for both sides of every change, including renames. An incomplete index listing or snapshot cannot certify a phase. Ignored, untracked files remain outside the comparison. `guardMutation` binds an execution to its expected absolute target for a final check at write time.
 
 -----
 

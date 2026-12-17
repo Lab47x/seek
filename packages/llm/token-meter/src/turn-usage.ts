@@ -216,6 +216,11 @@ export function deriveTurnTokenUsage(events: readonly SessionEvent[]): TurnToken
       else state = { kind: 'open', turn, step: event.data.step }
       continue
     }
+    if (state.kind === 'finishClosed'
+      && (event.type === 'compaction/summary' || event.type === 'compaction/prune' || event.type === 'image/offload')) {
+      state = { kind: 'open', turn, step: state.step }
+      continue
+    }
     if (event.type === 'llm/retry-started') {
       if (event.data.turn !== turn
         || state.kind !== 'settled'

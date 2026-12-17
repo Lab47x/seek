@@ -16,6 +16,7 @@ export { HarnessError }
  */
 export const LLM_FAILURE_CODES = {
   ABORTED: {},
+  TASK_LIMIT: {},
   ACCOUNT_QUOTA: {},
   ACCOUNT_SIGN_IN_REQUIRED: {},
   ACCOUNT_TOKEN_INVALID: {},

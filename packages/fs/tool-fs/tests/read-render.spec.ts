@@ -7,7 +7,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { languageForPath } from '@deepseek-ai/dsh-util-code-language'
-import { buildWindow, langFromPath, readMetaFromMeta, READ_MAX_BYTES, READ_MAX_LINE_LENGTH } from '../src/read-render.ts'
+import { buildWindow, formatReadOutput, langFromPath, readMetaFromMeta, READ_MAX_BYTES, READ_MAX_LINE_LENGTH } from '../src/read-render.ts'
 import type { ReadWindow } from '../src/read-render.ts'
 
 const DEFAULT_CAPS = { maxLineLength: READ_MAX_LINE_LENGTH, maxBytes: READ_MAX_BYTES }
@@ -97,6 +97,17 @@ describe('buildWindow', () => {
     it('keeps the lone high surrogate left by truncating inside a surrogate pair', async () => {
       const result = await buildWindow(whole('abcd😀z'), { offset: 1, limit: 10, maxLineLength: 5, maxBytes: READ_MAX_BYTES }, 'f')
       expect(result.lines[0]?.text).toBe('abcd\uD83D... (line truncated to 5 chars)')
+    })
+
+    it('explains an oversized first line without suggesting the same offset again', async () => {
+      for (const text of ['🙂🙂🙂', '🙂🙂🙂\nok']) {
+        const result = await buildWindow(chunked(text, 3), { ...READ_ALL, maxBytes: 9 }, 'f')
+        const output = formatReadOutput('f', { offset: 1, ...result, truncatedByBytes: true })
+        expect(result.truncatedByBytes).toBe(true)
+        expect(output).toContain('Line 1 exceeds the read byte limit')
+        expect(output).not.toContain('offset=1')
+        expect(output.includes('offset=2')).toBe(text.includes('ok'))
+      }
     })
 
     it('caps output at a custom maxBytes', async () => {

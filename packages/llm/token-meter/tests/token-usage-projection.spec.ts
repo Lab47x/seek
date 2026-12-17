@@ -126,6 +126,22 @@ function appendSummaryMeter(ctx: Context, session: Session, start: SessionSeq, e
 }
 
 describe('tokenUsage session projection', () => {
+  it('keeps a spent attempt across a same-step context repair and preserves the provider total', async () => {
+    const { ctx, session } = await harness()
+    startStep(session, 1, 1)
+    const seq = session.append('user/message', createUserMessage({
+      source: { kind: 'user' }, content: [{ type: 'text', text: 'task' }],
+    }), { surfaceOp: 'append' }).seq
+    usageChunk(session, { inputTokens: 101, outputTokens: 0 }, 1, 1)
+    appendSummaryMeter(ctx, session, seq, seq)
+    finalUsage(session, { inputTokens: 40, outputTokens: 5 }, 1, 1)
+    expect(projected(ctx, session)).toEqual({ ...ZERO, uncachedInputTokens: 141, outputTokens: 5 })
+    startStep(session, 1, 2)
+    finalUsage(session, { inputTokens: 100, outputTokens: 20, totalTokens: 170 }, 1, 2)
+    expect(projected(ctx, session)).toMatchObject({ uncachedInputTokens: 241, outputTokens: 25, unclassifiedTokens: 50 })
+    expect(ctx.sessionProjections.getProjections(session).values.contextPressure?.pressureTokens).toBe(150)
+  })
+
   it('serves zero buckets without usage samples', async () => {
     const { ctx, session } = await harness()
     expect(projected(ctx, session)).toEqual(ZERO)
@@ -477,7 +493,7 @@ describe('contextPressure session projection', () => {
     recordContext(session, 'small', 64_000)
     usageChunk(session, { inputTokens: 42, outputTokens: 2 }, 1, 1)
     const checkpoint = JSON.parse(JSON.stringify(checkpointRowsOf(ctx, session))) as CheckpointRows
-    expect(checkpoint.contextPressure?.ver).toBe(6)
+    expect(checkpoint.contextPressure?.ver).toBe(7)
 
     await meterFiber.dispose()
     expect(ctx.sessionProjections.getProjections(session).values).not.toHaveProperty('contextPressure')

@@ -25,6 +25,8 @@ Use this package to require a one-shot decision before a sensitive tool action p
 <a id="use-this-package"></a>
 ## Use this package
 
+Use `canRequestEffect(session)` before a one-time workspace decision. A rejection blocks further effects in the same task, even after restart. Only a later turn that admits the queued human request can clear the refusal. Steering, canceled input, automatic retries and worker messages cannot clear it.
+
 Compose this service when sensitive tool actions should pause for a human or machine decision instead of running unconditionally. It requires `sessionProjections`; shipped profiles already provide that service. The tools pipeline and the sandboxed bash tool route their `ask` decisions through this seam and fail closed when it is absent, so interactive deployments mount it with at least one answerer.
 
 ### Composing answerers

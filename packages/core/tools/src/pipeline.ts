@@ -238,6 +238,7 @@ export class ToolExecutionPipeline {
       name,
       signal,
       ...agent !== undefined ? { agent } : {},
+      ...exec.batchSize !== undefined ? { batchSize: exec.batchSize } : {},
       ...exec.toolStep !== undefined ? { toolStep: exec.toolStep } : {},
       ...visible !== undefined ? { definition: visible } : {},
       ...parent !== undefined ? { parent } : {},
@@ -390,6 +391,8 @@ export class ToolExecutionPipeline {
     exec.signal = signal
     try {
       const tool = this.capturedDefinition(exec)
+      const denied = this.tools.checkGuards(exec, true)
+      if (denied !== undefined) return toolErrorResult(denied.reason, denied.info)
       state.bodyInvoked = true
       const returned = await tool.execute(exec.arguments, exec)
       const result = this.createSuccessResult(exec, tool, returned)
@@ -569,6 +572,10 @@ export class ToolExecutionPipeline {
     exec: ToolExecution,
     ask: Extract<PreToolDecision, { kind: 'ask' }>,
   ): Promise<ToolAskResolution> {
+    const denied = this.tools.checkGuards(exec, true)
+    if (denied !== undefined) {
+      return { decision: { kind: 'deny', ...denied }, approvalCancelled: false }
+    }
     const approval = this.ctx.get('approval')
     if (approval === undefined) {
       return {

@@ -119,7 +119,7 @@ No direct invalidation; the named consumer owns any request-prefix changes.
 
 These limits define what a provider still owns. They are current package constraints, not a task backlog.
 
-- **No locking** — the methods of `fileOperations` hold no locks; a provider that needs ordered concurrent mutations of one target serializes them itself.
+- **No locking** — the methods of `fileOperations` hold no locks; a provider that needs ordered concurrent mutations of one target serializes them itself. Staged edits, patches, guarded writes and moves recheck versions before publication. Deletes also recheck before removal. A changed move source after publication stays in place and the result reports `sourceFailure`.
 - **Whole-file text** — `read`, `edit`, and `load` hold the whole file in memory; only the `text` step decodes a stream, and its caller owns reading the chunks.
 
 <a id="dev-note"></a>

@@ -216,7 +216,7 @@ Read a file before editing it unless you just created or edited it in this sessi
 
 #### Token 影响
 
-读取输出受 `readLimit`、`readMaxLineLength` 与 `readMaxBytes` 限制；保留的调用与结果会反复发送，直到上下文压缩（compaction）。
+读取输出受 `readLimit`、`readMaxLineLength` 与 `readMaxBytes` 限制；保留的调用与结果会反复发送，直到上下文压缩（compaction）。 计划模式允许 `read` 与 `read_image`。所选首行超过字节上限时，页脚标明行号并提示提高上限。仅当还有下一行时才给出跳过该行的偏移量。
 
 #### KV Cache 影响
 

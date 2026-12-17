@@ -433,6 +433,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'session', description: 'session whose log supplies the override.' }],
         returns: 'the last logged policy, or `undefined` without one.',
       },
+      {
+        signature: 'canRequestEffect(session: Session): boolean',
+        description: 'Check a fresh effect against the current policy and durable refusals.',
+        parameters: [{ name: 'session', description: 'the authority that owns the operation.' }],
+        returns: 'whether a one-time decision may be requested in this turn.',
+      },
     ],
   },
   {
@@ -5836,6 +5842,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'a detached deeply immutable pressure and surface measurement.',
       },
       {
+        signature: 'estimateRequest(messages: readonly RequestMessage[], header: EpochHeader): number',
+        description: 'Estimate a proposed request directly, including its route-specific attachment prices.',
+        parameters: [{ name: 'messages', description: 'model input in request order, including any system instructions.' }, { name: 'header', description: 'destination model and optional tool schemas.' }],
+        returns: 'estimated input tokens before output reservation.',
+      },
+      {
         signature: 'estimateMessage(message: Message): number',
         description: 'Heuristically price one model-visible message (instance face of the pure `estimateMessage` export from `estimate.ts`).',
         parameters: [{ name: 'message', description: 'message to price without mutation.' }],
@@ -5963,15 +5975,15 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['ToolRegistryUnavailableError when the Agent\'s selected root is missing or unloaded.'],
       },
       {
-        signature: 'guard(guard: ToolGuard): () => void',
+        signature: 'guard(guard: ToolGuard, options?: { recheck: true }): () => void',
         description: 'Register a monotonic denial in the calling scope.',
-        parameters: [{ name: 'guard', description: 'evaluated after extensible pre-execute policy by the shared pipeline.' }],
+        parameters: [{ name: 'guard', description: 'evaluated after extensible pre-execute policy by the shared pipeline.' }, { name: 'options', description: 'recheck idempotent guards before asking for approval and immediately before entering the tool body.' }],
         returns: 'the effect disposer that removes this guard.',
       },
       {
-        signature: 'checkGuards(exec: ToolExecution): ToolGuardDenial | undefined',
+        signature: 'checkGuards(exec: ToolExecution, recheck: boolean = false): ToolGuardDenial | undefined',
         description: 'Check global and inherited guards after pre-execute policy and approval resolve.',
-        parameters: [{ name: 'exec', description: 'invocation whose guards are checked before dispatch.' }],
+        parameters: [{ name: 'exec', description: 'invocation whose guards are checked before dispatch.' }, { name: 'recheck', description: 'limit this extra check to guards that opt into repeated evaluation.' }],
         returns: 'the first denial with its optional structured identity, or undefined when no guard denies.',
       },
     ],
@@ -6353,6 +6365,17 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     summary: 'Serves the summaries and file comparisons the recorder keeps for live Sessions.',
     description: 'Serves the summaries and file comparisons the recorder keeps for live Sessions.',
     methods: [
+      {
+        signature: 'guardMutation?(actor: object, expected: string): void',
+        description: 'Check the backend-resolved target immediately before a file-tool mutation.',
+        parameters: [{ name: 'actor', description: 'the exact tool execution whose mutation must stay scoped.' }, { name: 'expected', description: 'absolute path authorized for this execution. Redirected targets fail before writing.' }],
+      },
+      {
+        signature: 'checkpoint?(sessionId: SessionId, signal: AbortSignal, priorTree?: string): Promise<WorkspaceCheckpoint | undefined>',
+        description: 'Capture a Git worktree for a local coding phase. Missing or partial data cannot certify a check.',
+        parameters: [{ name: 'sessionId', description: 'the lead Session currently recording a turn.' }, { name: 'signal', description: 'cancellation of this checkpoint.' }, { name: 'priorTree', description: 'earlier snapshot in this live recorder\'s private object store.' }],
+        returns: 'the revision and complete changed paths, or undefined without a supported checkout.',
+      },
       {
         signature: 'summary(sessionId: SessionId, seq: number): WorkspaceChangesSummary | undefined',
         description: 'The summary announced by one `workspace/changes` event.',
@@ -7117,6 +7140,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'The provider topology changed: an adapter registered or unregistered routes, or the configurable-provider directory gained or lost entries.',
     description: 'The provider topology changed: an adapter registered or unregistered routes, or the configurable-provider directory gained or lost entries. This payload-free registry notification fires at each commit point (including registration disposal); consumers re-read `listProviders()`, `listModels()`, or `listConfigurableProviders()` for the new state. Observer failures are contained and cannot veto the registry mutation.',
     parameters: [],
+  },
+  {
+    name: 'llm/dispatch',
+    mode: 'waterfall',
+    signature: '\'llm/dispatch\'(this: LlmRuntime, request: { options: GenerateOptions; model: LlmResolvedModelInfo }, next: () => AsyncIterable<StreamChunk>): AsyncIterable<StreamChunk>',
+    summary: 'Observe or gate a single physical attempt after route and tool projection, inside the adapter failure boundary.',
+    description: 'Observe or gate a single physical attempt after route and tool projection, inside the adapter failure boundary. A replay skipping the adapter never incurs an additional charge. Treat the projected request as immutable.',
+    parameters: [{ name: 'request', description: 'final adapter options and the exact model capabilities resolved for this attempt.' }],
   },
   {
     name: 'llm/models-updated',
@@ -8133,6 +8164,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ChatHistoryExportRequestOutcome',
     declaration: 'export type ChatHistoryExportRequestOutcome = \'created\' | \'exists\' | \'no-chat-user\';',
+  },
+  {
+    name: 'CheckoutId',
+    declaration: 'export type CheckoutId = Branded<\'CheckoutId\'>;',
   },
   {
     name: 'CheckpointRows',
@@ -13708,7 +13743,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ToolDefinition',
-    declaration: 'export interface ToolDefinition extends ToolSchema {\n    readonly output: ToolOutputDefinition;\n    execute(args: unknown, exec: ToolRunContext): Promise<unknown>;\n    projectContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    finalizeContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    timeoutMs?: number;\n    readonly guidance?: ToolGuidance;\n    readonly host?: ToolHostMode;\n    readonly origin?: ToolDefinition;\n    resolveHost?(args: unknown, exec: Readonly<ToolExecutionInput>): ToolHostTarget | undefined;\n    isConcurrencySafe?(args: unknown): boolean;\n    presentCall?(args: unknown): ToolCallView | undefined;\n    presentResult?(args: unknown, result: ToolResult): ToolResultView | undefined;\n}',
+    declaration: 'export interface ToolDefinition extends ToolSchema {\n    readonly planSafe?: true | ((token: ToolExecutionToken) => void);\n    readonly delegatesEffects?: true;\n    readonly output: ToolOutputDefinition;\n    execute(args: unknown, exec: ToolRunContext): Promise<unknown>;\n    projectContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    finalizeContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    timeoutMs?: number;\n    readonly guidance?: ToolGuidance;\n    readonly host?: ToolHostMode;\n    readonly origin?: ToolDefinition;\n    resolveHost?(args: unknown, exec: Readonly<ToolExecutionInput>): ToolHostTarget | undefined;\n    isConcurrencySafe?(args: unknown): boolean;\n    presentCall?(args: unknown): ToolCallView | undefined;\n    presentResult?(args: unknown, result: ToolResult): ToolResultView | undefined;\n}',
   },
   {
     name: 'ToolDispatchExecution',
@@ -13736,7 +13771,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ToolExecutionInput',
-    declaration: 'export interface ToolExecutionInput {\n    readonly callId: ToolCallId;\n    readonly rootCallId?: ToolCallId;\n    readonly name: string;\n    readonly schema?: ToolSchema;\n    readonly arguments: unknown;\n    readonly agent?: Agent;\n    readonly toolStep?: ToolStep;\n    readonly parent?: ToolCallParent;\n    readonly signal: AbortSignal;\n}',
+    declaration: 'export interface ToolExecutionInput {\n    readonly batchSize?: number;\n    readonly callId: ToolCallId;\n    readonly rootCallId?: ToolCallId;\n    readonly name: string;\n    readonly schema?: ToolSchema;\n    readonly arguments: unknown;\n    readonly agent?: Agent;\n    readonly toolStep?: ToolStep;\n    readonly parent?: ToolCallParent;\n    readonly signal: AbortSignal;\n}',
   },
   {
     name: 'ToolExecutionResult',
@@ -13752,7 +13787,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ToolFailure',
-    declaration: 'export interface ToolFailure {\n    message: string;\n    info?: ToolErrorInfo;\n}',
+    declaration: 'export interface ToolFailure {\n    readonly haltBatch?: true;\n    message: string;\n    info?: ToolErrorInfo;\n}',
   },
   {
     name: 'ToolGuard',
@@ -13836,7 +13871,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ToolsService',
-    declaration: 'export class ToolsService extends Service implements ToolRegistry {\n    static inject;\n    static Config;\n    constructor(ctx: Context);\n    register(tool: ToolDefinition): () => void;\n    include(registry: Pick<ToolRegistry, \'get\' | \'getAll\'>): () => void;\n    restrict(filter: ToolRestriction): () => void;\n    get(name: string, scope?: ScopeKey): ToolDefinition | undefined;\n    getAll(scope?: ScopeKey): readonly ToolDefinition[];\n    setRoot(registry: ToolRegistry): () => void;\n    setHosts(registry: ToolRegistry): () => void;\n    async execute(input: ToolBatchInput): Promise<ToolBatchResult>;\n    guard(guard: ToolGuard): () => void;\n    checkGuards(exec: ToolExecution): ToolGuardDenial | undefined;\n}',
+    declaration: 'export class ToolsService extends Service implements ToolRegistry {\n    static inject;\n    static Config;\n    constructor(ctx: Context);\n    register(tool: ToolDefinition): () => void;\n    include(registry: Pick<ToolRegistry, \'get\' | \'getAll\'>): () => void;\n    restrict(filter: ToolRestriction): () => void;\n    get(name: string, scope?: ScopeKey): ToolDefinition | undefined;\n    getAll(scope?: ScopeKey): readonly ToolDefinition[];\n    setRoot(registry: ToolRegistry): () => void;\n    setHosts(registry: ToolRegistry): () => void;\n    async execute(input: ToolBatchInput): Promise<ToolBatchResult>;\n    guard(guard: ToolGuard, options?: {\n        recheck: true;\n    }): () => void;\n    checkGuards(exec: ToolExecution, recheck: boolean = false): ToolGuardDenial | undefined;\n}',
   },
   {
     name: 'ToolStep',
@@ -14375,6 +14410,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface WorkspaceChangesSummary {\n    turn: number;\n    cwd: string;\n    files: WorkspaceChangedFile[];\n    total: number;\n    added: number;\n    deleted: number;\n    snapshot?: {\n        before: string;\n        after: string;\n    };\n}',
   },
   {
+    name: 'WorkspaceCheckpoint',
+    declaration: 'export interface WorkspaceCheckpoint {\n    readonly cwd: string;\n    readonly checkout: CheckoutId;\n    readonly delta: WorkspaceDelta[];\n    readonly base: string;\n    readonly tree: string;\n    readonly changed: string[];\n}',
+  },
+  {
     name: 'WorkspaceCreateRequest',
     declaration: 'export interface WorkspaceCreateRequest {\n    readonly path: string;\n}',
   },
@@ -14389,6 +14428,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'WorkspaceDeleteValue',
     declaration: 'export interface WorkspaceDeleteValue {\n    readonly deleted: true;\n}',
+  },
+  {
+    name: 'WorkspaceDelta',
+    declaration: 'export interface WorkspaceDelta {\n    readonly path: string;\n    readonly before: string | null;\n    readonly after: string | null;\n    readonly beforeMode: string;\n    readonly afterMode: string;\n}',
   },
   {
     name: 'WorkspaceDiffHunk',

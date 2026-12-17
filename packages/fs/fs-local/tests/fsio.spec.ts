@@ -417,7 +417,7 @@ describe('readTextForDiff', () => {
     expect(await readTextForDiff(file, 8)).toBeNull()
   })
 
-  it('returns null when the opened file shrinks after descriptor stat', async () => {
+  it('refuses deletion when the opened file shrinks after descriptor stat', async () => {
     const file = join(dir, 'shrinking.txt')
     await writeFile(file, 'abcdef')
     vi.resetModules()
@@ -442,14 +442,15 @@ describe('readTextForDiff', () => {
 
     try {
       const isolatedReadTextForDiff = basisThrough(await import('../src/fsio.ts'))
-      expect(await isolatedReadTextForDiff(file, 8)).toBeNull()
+      await expect(isolatedReadTextForDiff(file, 8)).rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+      expect(await readFile(file, 'utf8')).toBe('abc')
     } finally {
       vi.doUnmock('node:fs/promises')
       vi.resetModules()
     }
   })
 
-  it('returns null when the opened file grows after descriptor stat', async () => {
+  it('refuses deletion when the opened file grows after descriptor stat', async () => {
     const file = join(dir, 'growing.txt')
     await writeFile(file, 'abcdef')
     vi.resetModules()
@@ -474,7 +475,8 @@ describe('readTextForDiff', () => {
 
     try {
       const isolatedReadTextForDiff = basisThrough(await import('../src/fsio.ts'))
-      expect(await isolatedReadTextForDiff(file, 32)).toBeNull()
+      await expect(isolatedReadTextForDiff(file, 32)).rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+      expect(await readFile(file, 'utf8')).toBe('abcdef-grown')
     } finally {
       vi.doUnmock('node:fs/promises')
       vi.resetModules()

@@ -128,13 +128,14 @@ export class BlockAssembler {
   }
 
   /**
-   * The one shared keep/drop decision over all seen blocks: max-token
-   * truncation drops tool calls that cannot be executed safely. Emitted blocks
+   * The one shared keep/drop decision over all seen blocks: failure or
+   * max-token truncation drops tool calls that cannot be executed safely. Emitted blocks
    * and replay metadata both derive from this result, so they cannot disagree.
    */
   private assembled(): { blocks: ContentBlock[]; replay: ReplayEnvelope | undefined } {
     const all = this.order.map(index => this.assemble(this.mustGet(index), index))
-    const kept = this.finish.kind === 'max-tokens'
+    const finish = this.finish
+    const kept = finish.kind === 'max-tokens' || finish.kind === 'error'
       ? all.map(block => block.type !== 'tool-call')
       : undefined
     const blocks = kept === undefined ? all : all.filter((_, position) => kept[position])
@@ -151,7 +152,7 @@ export class BlockAssembler {
 
   /**
    * Assemble all blocks seen so far, in stream order.
-   * @returns one block per seen index, except that max-token truncation drops
+   * @returns one block per seen index, except that failure and max-token truncation drop
    *   tool calls that cannot be executed safely; an open block assembles from
    *   its accumulated deltas (an unknown block type never closed by `block-end` throws).
    */
@@ -183,9 +184,25 @@ export class BlockAssembler {
     return this._usage
   }
 
-  /** Finish reason from the `finish` chunk; `{kind: 'stop'}` when the stream ended without one. */
+  /** A malformed batch fails the entire attempt before dispatch, including streams without a finish chunk. */
   get finish(): FinishReason {
-    return this._finish ?? { kind: 'stop' }
+    const reason = this._finish ?? { kind: 'stop' }
+    if (reason.kind !== 'stop' && reason.kind !== 'tool-calls') return reason
+    const ids = new Set<ToolCallId>()
+    for (const index of this.order) {
+      const partial = this.mustGet(index)
+      if ((partial.block?.type ?? partial.blockType) !== 'tool-call') continue
+      const block = this.assemble(partial, index)
+      if (block.type !== 'tool-call') continue
+      if (block.id.trim() === '' || ids.has(block.id)) {
+        return {
+          kind: 'error',
+          failure: { code: 'MALFORMED_RESPONSE', message: 'Tool calls must have distinct, non-empty IDs. No tools ran.' },
+        }
+      }
+      ids.add(block.id)
+    }
+    return reason
   }
 
   /**

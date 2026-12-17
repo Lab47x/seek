@@ -9,8 +9,11 @@ import type { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session/type
 
 export type { ContextBreakdownProjection, ContextPressureProjection, TokenUsageProjection } from './projection.ts'
 
-/** Token-meter plugin configuration; the fixed estimator has no settings. */
-export type TokenMeterConfig = Record<string, never>
+/** Optional coding-task controls, independent of the fixed estimator. */
+export interface TokenMeterConfig {
+  /** Enable a shared task ledger and optional admission limits. */
+  taskBudget?: import('./task-budget.ts').TaskBudget
+}
 
 /** The baseline from which a signed surface delta produces current pressure. */
 export type TokenMeasurementBaseline =

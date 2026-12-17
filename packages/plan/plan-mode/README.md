@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Plan mode asks an agent to explore and design before execution, then presents the finished plan for your approval. Enter it with `/plan`, optionally with a message or ordered image and file attachments; leave with `/plan off`, approve the review to continue, or return feedback for more planning. Deployment-defined guidance controls planning behavior, but every tool remains available, so use sandbox mode and approval prompts for enforced limits. The active state survives session resume and forks. Choose it when you want a reviewed plan before the agent acts.
+Use `/plan` to explore a project and review the proposed work before implementation. Plan mode allows trusted inspection and clarification tools. It blocks writes, shell commands and unrestricted delegation. Approve the plan to continue on the next step, provide feedback, or leave with `/plan off`. Plan mode survives session resume and forks.
 
 ## Table of Contents
 
@@ -25,11 +25,13 @@ Plan mode asks an agent to explore and design before execution, then presents th
 <a id="use-this-package"></a>
 ## Use this package
 
+Existing workers also respect the lead’s current Plan mode. Before dispatch, a missing parent or a cycle in the parent chain blocks writes. A pending exit cannot grant permission to the rest of a batch.
+
 When plan mode is active, the agent works under your instructions and presents its plan for review instead of executing right away. The common path: configure the guidance text, enter plan mode with `/plan`, and review the finished plan when the agent calls `exit_plan_mode`.
 
 ### When to choose it
 
-Choose plan mode when the agent should explore and design before executing and you want to approve the plan first. It does not restrict the agent: every tool stays callable, so use sandbox mode and approval prompts when you need enforced limits. Skip it when the agent should act on your requests immediately, without a planning phase.
+Choose plan mode for read-only investigation. The tool catalog stays visible, but the execution guard rejects tools without a trusted planning declaration. Sandbox and approval policy still apply.
 
 ### Minimal configuration
 
@@ -78,7 +80,7 @@ This section explains the design decisions behind the package and points at the 
 
 ### Design philosophy
 
-Plan mode is a product package, not a capability seam: there is no swappable backend, so the state, guidance, command, and exit tool live in one place. The durable stance is one log-only whole-value-replace event, never a live mirror, so resume, fork, and compaction recover it by folding the log. Guidance is a soft layer — the package registers one prompt section and one tool, and restrains through text rather than filtering capabilities.
+The `plan/mode` event restores the selected state on resume and fork. The tool guard requires `planSafe` on the resolved definition before asking for approval, after an approval and immediately before the tool body. A pending entry blocks mutations immediately. A pending exit leaves the rest of the batch read-only.
 
 ### Durable state and step-boundary appends
 
@@ -184,7 +186,7 @@ The first entry into plan mode adds the exit tool through the route’s tool-upd
 
 These limits describe when plan mode does not behave as you might expect or needs extra care. They are current package constraints, not a roadmap.
 
-- **Guidance, not enforcement** — plan mode restrains through text only; deployments that need enforced restrictions configure sandbox mode and approval policy independently.
+- **Trusted tool definitions** — declare `planSafe: true` only for tools that cannot mutate workspace files or bypass nested guards. Unmarked tools fail with `PLAN_READ_ONLY`. Program runtimes require read-only confinement and cannot request escalation during planning.
 - **Pending selections are process-local** — a selection made after the turn's final accepted pre-step is lost if the process exits before another accepted in-turn pre-step; the UI must reapply it.
 - **No creation-time plan option** — forked agents inherit logged plan state, while newly spawned agents begin inactive.
 - **Subagents cannot open the review** — a Session with subagent origin fails the `exit_plan_mode` call and is told to include the unresolved decision in its final result; historical ordinary forks can open the review despite retained parent metadata.

@@ -2,9 +2,8 @@
  * Plan mode is logged per-agent collaboration state: while active, a
  * deployment-owned guidance section is included in each model request, and
  * `exit_plan_mode` presents the completed plan for user review, while the
- * `/plan off` command lets a user leave directly. Sandbox mode and approval
- * policy enforce restrictions independently and do not read or write plan
- * state.
+ * `/plan off` command lets a user leave directly. A final tool guard requires
+ * an explicit read-only declaration independently of sandbox and approval policy.
  *
  * The `plan` projection folds the session log, so resume and fork restore the
  * state. User selections remain pending until the next accepted in-turn
@@ -228,6 +227,20 @@ export class PlanModeController extends Service {
       },
     })
     this.planProjectionHandle = await ctx.sessionProjections.register(planProjectionDefinition)
+    ctx.tools.guard(({ agent, definition, token }) => {
+      if (agent === undefined) return
+      // A pending exit does not authorize the remaining calls in the same batch.
+      if (!this.restricted(agent.session)) return
+      if (definition?.planSafe === true) return
+      if (typeof definition?.planSafe === 'function') {
+        definition.planSafe(token)
+        return
+      }
+      return {
+        reason: 'Plan mode is read-only. Use read, glob or grep to inspect the project, then submit the plan for review with exit_plan_mode.',
+        info: { name: 'PlanModeError', code: 'PLAN_READ_ONLY' },
+      }
+    }, { recheck: true })
     let disposed = false
     // Pre-step is outside Session.append publication, so it can append the
     // log-only mode event inside an open turn without re-entering the session.
@@ -311,6 +324,7 @@ export class PlanModeController extends Service {
 
     ctx.effect(() => this.exitTool.register(defineTool({
       name: EXIT_PLAN_MODE,
+      planSafe: true,
       host: 'independent',
       description: EXIT_DESCRIPTION,
       parameters: {
@@ -425,6 +439,20 @@ export class PlanModeController extends Service {
   private offerExit(agent: Agent): void {
     const offered = this.selectedActive(agent.session) || this.planState(agent.session).entered
     this.exitTool.set(agent, offered ? [EXIT_PLAN_MODE] : [])
+  }
+
+  /** Missing or cyclic parents cannot establish permission to mutate. */
+  private restricted(session: Session): boolean {
+    const seen = new Set<Session>()
+    while (true) {
+      if (seen.has(session) || this.loggedActive(session) || this.pendingIntents.get(session)?.active === true) return true
+      if (session.header.origin !== 'subagent') return false
+      seen.add(session)
+      const parent = session.header.parentSession
+      const owner = parent && this.ctx.agents.get(parent)
+      if (!owner) return true
+      session = owner.session
+    }
   }
 
   private loggedActive(session: Session): boolean {

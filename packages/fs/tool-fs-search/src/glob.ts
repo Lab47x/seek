@@ -322,6 +322,7 @@ export function applyGlobTool(ctx: Context, caps: GlobToolCaps): void {
   const overCapDescription = caps.sampleOverCapGlobResults ? 'is sampled across top-level entries' : 'keeps the first paths'
   const tool = defineTool({
     name: 'glob',
+    planSafe: true,
     guidance: {
       order: 'TOOL_GLOB',
       text: 'Use the glob tool — not shell find — to discover files by path pattern.',

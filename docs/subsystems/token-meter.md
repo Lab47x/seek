@@ -137,6 +137,14 @@ contextPressure(session: Session): Pick<ContextPressureProjection, 'pressureToke
 measure(session: Session, requestHeader?: EpochHeader): TokenMeasurement
 
 /**
+ * Estimate a proposed request directly, including its route-specific attachment prices.
+ * @param messages - model input in request order, including any system instructions.
+ * @param header - destination model and optional tool schemas.
+ * @returns estimated input tokens before output reservation.
+ */
+estimateRequest(messages: readonly RequestMessage[], header: EpochHeader): number
+
+/**
  * Heuristically price one model-visible message (instance face of the pure
  * `estimateMessage` export from `estimate.ts`).
  * @param message - message to price without mutation.
@@ -145,7 +153,7 @@ measure(session: Session, requestHeader?: EpochHeader): TokenMeasurement
 estimateMessage(message: Message): number
 ```
 
-Types: [EpochHeader](session.md) · [Message](llm-streaming.md) · [Session](session.md)
+Types: [EpochHeader](session.md) · [Message](llm-streaming.md) · [RequestMessage](llm-streaming.md) · [Session](session.md)
 
 Source: [`packages/llm/token-meter/src/index.ts`](../../packages/llm/token-meter/src/index.ts)
 <!-- END GENERATED cordis-surface -->

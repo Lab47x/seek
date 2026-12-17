@@ -31,7 +31,7 @@ import { freezeMessage } from './message.ts'
 import { resolveRetryPolicy } from './retry-policy.ts'
 import type { ResolvedRetryPolicy } from './retry-policy.ts'
 import type { ProviderRequestId } from './brand.ts'
-import { callConfigEquals } from './call-config.ts'
+import { callConfigEquals, isAgentLoopRequest, markAgentLoopRequest } from './call-config.ts'
 import type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults } from './call-config.ts'
 import { HarnessError } from './error.ts'
 import type { BuiltinLlmFailureCode } from './error.ts'
@@ -63,6 +63,15 @@ declare module '@deepseek-ai/cordis' {
   }
 
   interface Events {
+    /**
+     * Observe or gate a single physical attempt after route and tool projection,
+     * inside the adapter failure boundary. A replay skipping the adapter never
+     * incurs an additional charge. Treat the projected request as immutable.
+     * @param request - final adapter options and the exact model capabilities resolved for this attempt.
+     * @mode waterfall
+     */
+    'llm/dispatch'(this: LlmRuntime, request: { options: GenerateOptions; model: LlmResolvedModelInfo }, next: () => AsyncIterable<StreamChunk>): AsyncIterable<StreamChunk>
+
     /**
      * Waterfall around every streaming model call (retry, replay, routing).
      * Bound to the {@link LlmRuntime}; call `next()` to reach the resolved
@@ -1114,7 +1123,9 @@ export class LlmRuntime extends TypertRemoteService {
         }
         if (Object.isFrozen(resolvedOptions)) deepFreeze(projectedOptions)
       }
-      const stream = dispatch(this.forAdapter(projectedOptions, adapter))
+      const request = this.forAdapter(projectedOptions, adapter)
+      if (isAgentLoopRequest(options)) markAgentLoopRequest(request)
+      const stream = this.ctx.waterfall(this, 'llm/dispatch', { options: request, model: modelInfo }, () => dispatch(request))
       iterator = stream[Symbol.asyncIterator]()
     } catch (error: unknown) {
       yield adapterFailureChunk(error, options.signal)

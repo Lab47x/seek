@@ -9,7 +9,7 @@ import * as fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import { describe, expect, it, vi, type TestContext } from 'vitest'
-import { FsTargetKey } from '@deepseek-ai/dsh-fs'
+import { FsTargetKey, FsVersion } from '@deepseek-ai/dsh-fs'
 import {
   fileOperation, fileOperationError, fileOperations,
   type FileOperationEnv, type FileOperationHooks, type FileOperationRequest, type FileOperationRunner,
@@ -105,6 +105,24 @@ describe('fileOperation', () => {
     expect(tempPath).toBe(path.join(stagingDir, 'a.txt.tmp'))
     expect(await readdir(dir)).toEqual(['a.txt'])
     expect(await readFile(file, 'utf8')).toBe('one')
+  })
+
+  it.for(['write', 'edit', 'store', 'delete'] as const)('preserves an external edit during %s staging', async (op, context) => {
+    const dir = await testDirectory(context)
+    const file = path.join(dir, 'a.txt')
+    const target = { path: file, display: file, basisMaxBytes: 0 }
+    const { version } = await fileOperation({ ...target, op: 'write', content: 'one', expected: undefined }, machine(dir))
+    const concurrentEdit = async (): Promise<void> => { await writeFile(file, 'external edit') }
+    const env = machine(dir, { inspectTemp: concurrentEdit, inspectBeforeMutation: concurrentEdit })
+    const requests = {
+      write: { ...target, op: 'write', content: 'two', expected: { kind: 'replaceIfVersion', version: FsVersion(version) } },
+      edit: { ...target, op: 'edit', expected: version, edit: { oldString: 'one', newString: 'two', replaceAll: false } },
+      store: { ...target, op: 'store', version, content: 'two', crlf: false, verb: 'edit' },
+      delete: { ...target, op: 'delete', expected: version },
+    } as const
+    await expect(fileOperation(requests[op], env)).rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+    expect(await readdir(dir)).toEqual(['a.txt'])
+    expect(await readFile(file, 'utf8')).toBe('external edit')
   })
 
   it('rejects an empty old_string before matching', async (context) => {

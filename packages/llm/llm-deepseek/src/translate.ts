@@ -32,7 +32,8 @@ function indexOf(event: Record<string, unknown>): number {
   return event.index as number
 }
 
-function updateUsage(usage: TokenUsage, raw: unknown): void {
+function updateUsage(usage: Partial<TokenUsage>, raw: unknown): void {
+  if (raw === undefined) return
   const fields = object(raw)
   const keys = { input_tokens: 'inputTokens', output_tokens: 'outputTokens', cache_read_input_tokens: 'cacheReadTokens', cache_creation_input_tokens: 'cacheWriteTokens' } as const
   for (const [wire, local] of Object.entries(keys)) {
@@ -125,8 +126,27 @@ function stopReason(raw: unknown): FinishReason {
  *   completed tool arguments that are not one JSON object throw `INVALID_TOOL_ARGUMENTS`.
  */
 export async function* translate(events: AsyncIterable<Record<string, unknown>>, model: string): AsyncGenerator<StreamChunk> {
+  const usage: Partial<TokenUsage> = {}
+  let settled = false
+  try {
+    for await (const chunk of translateEvents(events, model, usage)) {
+      if (chunk.type === 'usage') settled = true
+      yield chunk
+    }
+  } catch (error) {
+    if (!settled && Object.keys(usage).length > 0) {
+      yield { type: 'usage', usage: {
+        ...usage, inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0, partial: true,
+      } }
+    }
+    throw error
+  }
+}
+
+async function* translateEvents(
+  events: AsyncIterable<Record<string, unknown>>, model: string, usage: Partial<TokenUsage>,
+): AsyncGenerator<StreamChunk> {
   const blocks = new Map<number, Block>()
-  const usage: TokenUsage = { inputTokens: 0, outputTokens: 0 }
   let started = false
   let reason: FinishReason | undefined
   let refused: LlmError | undefined
@@ -170,12 +190,17 @@ export async function* translate(events: AsyncIterable<Record<string, unknown>>,
       else if (delta.stop_reason != null) reason = stopReason(delta.stop_reason)
       if (event.usage !== undefined) updateUsage(usage, event.usage)
     } else {
-      usage.totalTokens = usage.inputTokens + usage.outputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
-      if (refused !== undefined) {
-        // Tokens consumed before a refusal are billed, so report them before failing.
-        yield { type: 'usage', usage }
-        throw refused
-      }
+      const measured = usage.inputTokens !== undefined && usage.outputTokens !== undefined
+        && usage.cacheReadTokens !== undefined && usage.cacheWriteTokens !== undefined
+      const inputTokens = usage.inputTokens ?? 0
+      const outputTokens = usage.outputTokens ?? 0
+      const known = inputTokens + outputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+      // Missing fields are lower bounds, including on refused requests.
+      yield { type: 'usage', usage: {
+        ...usage, inputTokens, outputTokens,
+        ...measured ? { totalTokens: known } : { partial: true as const },
+      } }
+      if (refused !== undefined) throw refused
       if (reason === undefined || [...blocks.values()].some(block => !block.closed)) return malformed('message_stop without settled blocks and stop reason')
       if (blocks.size === 0 && reason.kind === 'stop') throw new LlmError('DeepSeek Messages returned no content', 'EMPTY_RESPONSE')
       // Truncated tool JSON is retained in the stream, then pruned by the shared assembler.
@@ -184,7 +209,6 @@ export async function* translate(events: AsyncIterable<Record<string, unknown>>,
           if (content.type === 'tool-call') checkToolArguments(content)
         }
       }
-      yield { type: 'usage', usage }
       yield { type: 'finish', reason, replayState: replayState(model, [...blocks.values()].map(block => block.replay)) }
       return
     }

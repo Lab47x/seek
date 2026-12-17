@@ -18,11 +18,17 @@ const zeroBuckets = (): TokenUsageProjection => ({
   cacheWriteTokens: 0,
 })
 
+function residual(tokens: number): Pick<TokenUsageProjection, 'unclassifiedTokens'> {
+  return Number.isSafeInteger(tokens) && tokens > 0 ? { unclassifiedTokens: tokens } : {}
+}
+
 const bucketsFrom = (usage: TokenUsage): TokenUsageProjection => ({
   uncachedInputTokens: usage.inputTokens,
   outputTokens: usage.outputTokens,
   cacheReadTokens: usage.cacheReadTokens ?? 0,
   cacheWriteTokens: usage.cacheWriteTokens ?? 0,
+  ...residual((usage.totalTokens ?? 0) - usage.inputTokens - usage.outputTokens
+    - (usage.cacheReadTokens ?? 0) - (usage.cacheWriteTokens ?? 0)),
 })
 
 const bucketsEqual = (left: TokenUsageProjection, right: TokenUsageProjection): boolean =>
@@ -30,6 +36,7 @@ const bucketsEqual = (left: TokenUsageProjection, right: TokenUsageProjection): 
   && left.outputTokens === right.outputTokens
   && left.cacheReadTokens === right.cacheReadTokens
   && left.cacheWriteTokens === right.cacheWriteTokens
+  && left.unclassifiedTokens === right.unclassifiedTokens
 
 const addReplacing = (
   totals: TokenUsageProjection,
@@ -40,6 +47,7 @@ const addReplacing = (
   outputTokens: totals.outputTokens - (previous?.outputTokens ?? 0) + next.outputTokens,
   cacheReadTokens: totals.cacheReadTokens - (previous?.cacheReadTokens ?? 0) + next.cacheReadTokens,
   cacheWriteTokens: totals.cacheWriteTokens - (previous?.cacheWriteTokens ?? 0) + next.cacheWriteTokens,
+  ...residual((totals.unclassifiedTokens ?? 0) - (previous?.unclassifiedTokens ?? 0) + (next.unclassifiedTokens ?? 0)),
 })
 
 const projectionSchema = z.object({
@@ -47,6 +55,7 @@ const projectionSchema = z.object({
   outputTokens: z.number().int().nonnegative(),
   cacheReadTokens: z.number().int().nonnegative(),
   cacheWriteTokens: z.number().int().nonnegative(),
+  unclassifiedTokens: z.number().int().positive().optional(),
 }).strict()
 
 /**
@@ -76,7 +85,8 @@ const pressureSchema: z.ZodType<ContextPressureProjection> = z.object({
 
 /** Prompt-side pressure of one request: input plus cache traffic, no output. */
 const pressureFrom = (usage: TokenUsage): number =>
-  usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+  Math.max(usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0),
+    Number.isSafeInteger(usage.totalTokens) ? (usage.totalTokens ?? 0) - usage.outputTokens : 0)
 
 /** The usage one durable Assistant settlement reports for its attempt, if any. */
 function usageOf(event: SessionEvent): TokenUsage | undefined {
@@ -110,10 +120,13 @@ export type ContextPressureState = z.infer<typeof contextPressureStateSchema>
  */
 export const tokenUsageProjectionDefinition = {
   key: 'tokenUsage',
-  stateVersion: 2,
+  stateVersion: 3,
   stateSchema: tokenUsageStateSchema,
   init: () => ({ totals: zeroBuckets(), last: null }),
   apply: (state, event) => {
+    if (event.type === 'compaction/summary' || event.type === 'compaction/prune' || event.type === 'image/offload') {
+      return state.last === null ? state : { ...state, last: null }
+    }
     if (event.type === 'llm/retry-started') {
       return state.last?.turn === event.data.turn && state.last.step === event.data.step
         ? { ...state, last: null }
@@ -166,7 +179,7 @@ export const tokenUsageProjectionDefinition = {
  */
 export const contextPressureProjectionDefinition = {
   key: 'contextPressure',
-  stateVersion: 6,
+  stateVersion: 7,
   stateSchema: contextPressureStateSchema,
   init: () => ({ surfaceTokens: 0 }),
   apply: (state, event) => {

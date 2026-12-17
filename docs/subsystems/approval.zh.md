@@ -137,6 +137,13 @@ async request(req: ApprovalRequest): Promise<ApprovalOutcome>
  * @returns the last logged policy, or `undefined` without one.
  */
 overrideOf(session: Session): ApprovalPolicy | undefined
+
+/**
+ * Check a fresh effect against the current policy and durable refusals.
+ * @param session - the authority that owns the operation.
+ * @returns whether a one-time decision may be requested in this turn.
+ */
+canRequestEffect(session: Session): boolean
 ```
 
 Types: [Agent](core.zh.md) · [Session](session.zh.md)

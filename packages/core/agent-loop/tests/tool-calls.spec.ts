@@ -125,6 +125,23 @@ async function until(predicate: () => boolean): Promise<void> {
 }
 
 describe('tool-call scheduler: grouping and barriers', () => {
+  it('rejects the entire attempt before the first write when a later ID repeats', async () => {
+    const adapter = new MockAdapter([multiCall(['first', 'same', 'same'].map(id => ({ id, name: 'write', args: {} })))])
+    const ctx = await harness(adapter)
+    onTestFinished(() => ctx.fiber.dispose())
+    const execute = vi.fn(async () => [{ type: 'text' as const, text: 'wrote' }])
+    ctx.tools.register(defineContentToolFixture({ name: 'write', description: 'write', parameters: {}, execute }))
+    const agent = await ctx.agentLoop.create(brandString<SessionId>('duplicate-ids'), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+    expect(execute).not.toHaveBeenCalled()
+    expect(events(agent).filter(event => event.type === 'tool/call' || event.type === 'tool/result')).toEqual([])
+    expect(events(agent).filter(event => event.type === 'assistant/attempt')).toHaveLength(1)
+    expect(events(agent).at(-1)).toMatchObject({
+      type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'MALFORMED_RESPONSE' } } },
+    })
+  })
+
   it('runs parallel-safe siblings concurrently (all start before any completes)', async () => {
     const adapter = new MockAdapter([
       multiCall([{ id: 'c1', name: 'p', args: { id: '1' } }, { id: 'c2', name: 'p', args: { id: '2' } }, { id: 'c3', name: 'p', args: { id: '3' } }]),
