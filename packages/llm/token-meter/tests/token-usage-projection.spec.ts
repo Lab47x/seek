@@ -4,7 +4,7 @@ import { createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionStore from '@deepseek-ai/dsh-session-store'
-import type { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, type Session, type SessionId, type SessionSeq } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import type { ContextPressureProjection, TokenUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
@@ -22,6 +22,10 @@ declare module '@deepseek-ai/dsh-llm' {
 }
 
 const ZERO: TokenUsageProjection = {
+  attempts: 0,
+  partial: false,
+  partialRead: false,
+  partialWrite: false,
   uncachedInputTokens: 0,
   outputTokens: 0,
   cacheReadTokens: 0,
@@ -135,11 +139,68 @@ describe('tokenUsage session projection', () => {
     usageChunk(session, { inputTokens: 101, outputTokens: 0 }, 1, 1)
     appendSummaryMeter(ctx, session, seq, seq)
     finalUsage(session, { inputTokens: 40, outputTokens: 5 }, 1, 1)
-    expect(projected(ctx, session)).toEqual({ ...ZERO, uncachedInputTokens: 141, outputTokens: 5 })
+    expect(projected(ctx, session)).toEqual({
+      ...ZERO, attempts: 2, partial: true, partialRead: true, partialWrite: true, uncachedInputTokens: 141, outputTokens: 5,
+    })
     startStep(session, 1, 2)
     finalUsage(session, { inputTokens: 100, outputTokens: 20, totalTokens: 170 }, 1, 2)
     expect(projected(ctx, session)).toMatchObject({ uncachedInputTokens: 241, outputTokens: 25, unclassifiedTokens: 50 })
     expect(ctx.sessionProjections.getProjections(session).values.contextPressure?.pressureTokens).toBe(150)
+  })
+
+  it('separates aggregate prompt usage from missing cache counters and reported zero', async () => {
+    const { ctx, session } = await harness()
+    startStep(session, 1, 1)
+    usageChunk(session, { inputTokens: 0, outputTokens: 0, partial: true }, 1, 1)
+    const checkpoint = checkpointRowsOf(ctx, session)
+    expect(projected(ctx, session)).toEqual({ ...ZERO, attempts: 1, partial: true, partialRead: true, partialWrite: true })
+    finalUsage(session, { inputTokens: 0, outputTokens: 12, totalTokens: 110 }, 1, 1)
+    const expected = { ...ZERO, attempts: 1, partialRead: true, partialWrite: true, unclassifiedTokens: 98, outputTokens: 12 }
+    expect(projected(ctx, session)).toEqual(expected)
+    expect(restoreCheckpoint(await replayContext(), checkpoint, logOf(session)).snapshot.values.tokenUsage).toEqual(expected)
+    checkpoint.tokenUsage!.ver = 3
+    expect(restoreCheckpoint(await replayContext(), checkpoint, logOf(session)).snapshot.values.tokenUsage).toEqual(expected)
+  })
+
+  it('keeps a measured zero distinct from missing, interrupted and contradictory usage', async () => {
+    const { ctx, session } = await harness()
+    startStep(session, 1, 1)
+    finalUsage(session, { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }, 1, 1)
+    expect(projected(ctx, session)).toEqual({ ...ZERO, attempts: 1 })
+    startStep(session, 1, 2)
+    session.append('assistant/attempt', { turn: 1, step: 2, stream: [] })
+    expect(projected(ctx, session)).toEqual({ ...ZERO, attempts: 2, partial: true, partialRead: true, partialWrite: true })
+    usageChunk(session, { inputTokens: 10, outputTokens: 3, totalTokens: 4, cacheReadTokens: 0, cacheWriteTokens: 0 }, 1, 2)
+    expect(projected(ctx, session)).toEqual({ ...ZERO, attempts: 2, partial: true, uncachedInputTokens: 10, outputTokens: 3 })
+  })
+
+  it('counts only local attempts in each worker and retains the inherited prefix on a regular fork', async () => {
+    const { ctx, session } = await harness()
+    startStep(session, 1, 1)
+    const sample = { inputTokens: 100, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }
+    usageChunk(session, sample, 1, 1)
+    session.append('step/end', { turn: 1, step: 1 })
+    const seed = session.snapshotEvents()
+    const inheritedEventCount = SessionLogOffset(seed.length)
+    for (const inputTokens of [44, 6]) {
+      const worker = await createLiveSession(ctx, {
+        id: brandString<SessionId>(`worker-${inputTokens}`), seed, inheritedEventCount,
+        meta: { origin: 'subagent', parentSession: session.id, isSeeded: true, delegationDepth: 1 },
+      })
+      const checkpoint = checkpointRowsOf(ctx, worker)
+      startStep(worker, 2, 1)
+      finalUsage(worker, { ...sample, inputTokens }, 2, 1)
+      const expected = {
+        ...ZERO, attempts: 1, inherited: { tokens: 101, partial: false }, uncachedInputTokens: inputTokens, outputTokens: 1,
+      }
+      expect(projected(ctx, worker)).toEqual(expected)
+      expect(restoreCheckpoint(await replayContext(), checkpoint, logOf(worker)).snapshot.values.tokenUsage).toEqual(expected)
+    }
+    const fork = await createLiveSession(ctx, {
+      id: brandString<SessionId>('ordinary-fork'), seed, inheritedEventCount,
+      meta: { parentSession: session.id, isSeeded: true },
+    })
+    expect(projected(ctx, fork)).toEqual(projected(ctx, session))
   })
 
   it('serves zero buckets without usage samples', async () => {
@@ -172,15 +233,15 @@ describe('tokenUsage session projection', () => {
     finalUsage(session, usage, 1, 1)
 
     expect(projected(ctx, session)).toEqual({
-      uncachedInputTokens: 10,
+      ...ZERO, attempts: 1, uncachedInputTokens: 10,
       outputTokens: 4,
       cacheReadTokens: 7,
       cacheWriteTokens: 2,
     })
     // The first driven event publishes the unit's initial view once; the chunk/final pair counts once.
     expect(changes).toEqual([
-      { uncachedInputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
-      { uncachedInputTokens: 10, outputTokens: 4, cacheReadTokens: 7, cacheWriteTokens: 2 },
+      ZERO,
+      { ...ZERO, attempts: 1, uncachedInputTokens: 10, outputTokens: 4, cacheReadTokens: 7, cacheWriteTokens: 2 },
     ])
   })
 
@@ -200,7 +261,7 @@ describe('tokenUsage session projection', () => {
     }, 1, 1)
 
     expect(projected(ctx, session)).toEqual({
-      uncachedInputTokens: 14,
+      ...ZERO, attempts: 1, uncachedInputTokens: 14,
       outputTokens: 5,
       cacheReadTokens: 8,
       cacheWriteTokens: 1,
@@ -256,7 +317,7 @@ describe('tokenUsage session projection', () => {
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
 
     expect(projected(ctx, session)).toEqual({
-      uncachedInputTokens: 24,
+      ...ZERO, attempts: 2, partial: true, partialWrite: true, uncachedInputTokens: 24,
       outputTokens: 7,
       cacheReadTokens: 11,
       cacheWriteTokens: 1,
@@ -293,7 +354,7 @@ describe('tokenUsage session projection', () => {
     }, 1, 2)
 
     expect(projected(ctx, session)).toEqual({
-      uncachedInputTokens: 30,
+      ...ZERO, attempts: 2, partial: true, partialWrite: true, partialRead: true, uncachedInputTokens: 30,
       outputTokens: 15,
       cacheReadTokens: 2,
       cacheWriteTokens: 4,
@@ -306,7 +367,7 @@ describe('tokenUsage session projection', () => {
     usageChunk(session, { inputTokens: 9, outputTokens: 1 }, 1, 1)
     session.append('step/end', { turn: 1, step: 1 })
     expect(projected(ctx, session)).toEqual({
-      uncachedInputTokens: 9,
+      ...ZERO, attempts: 1, partial: true, partialWrite: true, partialRead: true, uncachedInputTokens: 9,
       outputTokens: 1,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
@@ -332,7 +393,7 @@ describe('tokenUsage session projection', () => {
     })
 
     expect(projected(ctx, session)).toEqual({
-      uncachedInputTokens: 12,
+      ...ZERO, attempts: 1, partial: true, partialWrite: true, partialRead: true, uncachedInputTokens: 12,
       outputTokens: 3,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
@@ -352,7 +413,7 @@ describe('tokenUsage session projection', () => {
     expect(ctx.sessionProjections.getProjections(session).values).toHaveProperty('tokenUsage')
     // The rows sit at the log end, so the replay views them without folding.
     expect(restoreCheckpoint(await replayContext(), checkpoint, logOf(session)).snapshot.values.tokenUsage).toEqual({
-      uncachedInputTokens: 8,
+      ...ZERO, attempts: 1, partial: true, partialWrite: true, uncachedInputTokens: 8,
       outputTokens: 2,
       cacheReadTokens: 5,
       cacheWriteTokens: 0,

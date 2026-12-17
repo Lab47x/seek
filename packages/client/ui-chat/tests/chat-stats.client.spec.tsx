@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
-import type { TokenUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
+import type { TaskUsageProjection, TokenUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
@@ -79,6 +79,7 @@ describe('composer stats pills', () => {
   function props(values: {
     sessionStats?: SessionStatsProjection
     tokenUsage?: TokenUsageProjection
+    taskUsage?: TaskUsageProjection
   } = { tokenUsage: USAGE, sessionStats: TIMED }): StatPillProps {
     return { usePerformanceUsage: selector => selector('detailed'), useProjection: projections(values), t: tEn }
   }
@@ -87,10 +88,114 @@ describe('composer stats pills', () => {
     return { uncachedInputTokens, outputTokens: 1, cacheReadTokens, cacheWriteTokens: 0 }
   }
 
-  it('compact keeps only speed and cache hit, with no interactive statistics', () => {
+  function task(overrides: Partial<TaskUsageProjection>): TaskUsageProjection {
+    return {
+      calls: 1, callLimit: 4, tools: 0, failed: 0, unsettled: 0, unknown: 0, previousUnsettled: 0,
+      input: 0, output: 0, read: 0, write: 0, total: 0, unclassified: 0, partialRead: false, partialWrite: false,
+      summaries: 0, workers: 0, retries: 0, afterCut: 0, afterCutCalls: 0, invalid: false, workerView: false,
+      usd: 0, unpriced: 0, rateVersion: 'rates-1', mixedRates: false, outputLimit: null, lastReduction: null,
+      prefix: null, ...overrides,
+    }
+  }
+
+  it('distinguishes pending usage, measured zero and incomplete charges in an open dialog', () => {
+    const usage = (overrides: Partial<TaskUsageProjection>) => <UsagePill {...props({ taskUsage: task(overrides) })} />
+    const view = render(usage({ unsettled: 1 }))
+    fireEvent.click(view.getByRole('button', { name: 'Pending' }))
+    const dialog = view.getByRole('dialog', { name: 'Root task usage' })
+    expect(dialog.textContent).toContain('Uncached inputUnknown')
+    expect(dialog.textContent).not.toContain('0 tok')
+    view.rerender(usage({}))
+    expect(dialog.textContent).toContain('Cache write0 tok')
+    expect(dialog.textContent).toContain('Estimated cost (USD)0')
+    view.rerender(usage({ unknown: 1, total: 11, input: 11, unpriced: 1 }))
+    expect(dialog.textContent).toContain('Uncached input≥ 11 tok')
+    expect(dialog.textContent).toContain('OutputUnknown')
+    expect(dialog.textContent).toContain('Estimated cost (USD)Unknown')
+    expect(dialog.textContent).not.toContain('0%')
+  })
+
+  it.each(['session', 'task'])('preserves aggregate input with unknown cache coverage for %s usage', (scope) => {
+    const aggregate = { partialRead: true, partialWrite: true }
+    const session = {
+      ...aggregate, uncachedInputTokens: 0, outputTokens: 12, cacheReadTokens: 0, cacheWriteTokens: 0, unclassifiedTokens: 98,
+    }
+    const root = task({ ...aggregate, output: 12, total: 110, unclassified: 98, unpriced: 1 })
+    const values = scope === 'session' ? { tokenUsage: session } : { taskUsage: root }
+    const view = render(<UsagePill {...props(values)} />)
+    fireEvent.click(view.getByRole('button', { name: '110 tok' }))
+    const text = view.getByRole('dialog').textContent
+    expect(text).toContain('Unclassified98 tok')
+    expect(text).toContain('Uncached inputUnknown')
+    expect(text).toContain('Cache hitUnknown')
+    expect(text).toContain('Cache writeUnknown')
+    expect(text).toContain('Output12 tok')
+  })
+
+  it('labels worker-owned usage and excludes inherited, sibling and root counts', () => {
+    const view = render(<UsagePill {...props({
+      tokenUsage: { ...USAGE, cacheReadTokens: 30, inherited: { tokens: 101, partial: false } },
+      taskUsage: task({ workerView: true, total: 999 }),
+    })} />)
+    fireEvent.click(view.getByRole('button'))
+    const dialog = view.getByRole('dialog', { name: 'This worker’s usage' })
+    expect(dialog.firstChild?.textContent).toContain('45 tok')
+    expect(dialog.textContent).toContain('Inherited (excluded)101 tok')
+    expect(dialog.textContent).not.toMatch(/146|999|Root task/)
+  })
+
+  it('distinguishes observed worker reads from the estimated lead prefix and names the pricing version', () => {
+    const measured = task({
+      calls: 3, total: 100, read: 80, input: 20, workers: 80, afterCutCalls: 2, afterCut: 20,
+      usd: 0.01, previousUnsettled: 1,
+      prefix: { change: 'same', toolsBytes: 0, systemBytes: 1, historyBytes: 2, matchedBytes: 3 },
+    })
+    const view = render(<UsagePill {...props({ taskUsage: measured })} />)
+    fireEvent.click(view.getByRole('button'))
+    const dialog = view.getByRole('dialog')
+    expect(dialog.textContent).toContain('Latest lead prefix (estimate)Unchanged')
+    expect(dialog.textContent).toContain('Cache hit80%')
+    expect(dialog.textContent).toContain('Workers80 tok')
+    expect(dialog.textContent).toContain('After latest compaction (2/5 calls)20 tok')
+    expect(dialog.textContent).toContain('Rate versionrates-1')
+    expect(dialog.textContent).toContain('Unresolved from prior tasks1')
+    view.rerender(<UsagePill {...props({ taskUsage: { ...measured, mixedRates: true, unpriced: 1 } })} />)
+    expect(dialog.textContent).toContain('Rate versionMultiple versions')
+    expect(dialog.textContent).toContain('Estimated cost (USD)Unknown')
+    expect(dialog.textContent).not.toContain('rates-1')
+  })
+
+  it('suppresses stale totals when a required record is invalid', () => {
+    const view = render(<UsagePill {...props({ taskUsage: task({ invalid: true, calls: 0 }), tokenUsage: USAGE })} />)
+    fireEvent.click(view.getByRole('button', { name: 'Unknown' }))
+    expect(view.getByRole('dialog').textContent).toContain('Task usage records are invalid')
+    expect(view.getByRole('dialog').textContent).not.toContain('105 tok')
+  })
+
+  it('shows partial task usage and missing counters even with zero known tokens', () => {
+    const useProjection = projections({ taskUsage: {
+      calls: 1, callLimit: 4, tools: 0, unknown: 1, unsettled: 0, unpriced: 1, total: 0,
+      input: 0, output: 0, read: 0, write: 0, partialRead: true, partialWrite: true,
+      prefix: { change: 'history' },
+    } })
+    const view = render(<UsagePill {...props()} useProjection={useProjection} />)
+    const button = view.getByRole('button')
+    expect(button.textContent).toContain('Partial')
+    fireEvent.click(button)
+    const text = view.getByRole('dialog').textContent
+    expect(text).toContain('1 / 4')
+    expect(text).toContain('Unknown')
+    expect(text).toContain('History changed')
+    expect(text).not.toContain('0%')
+  })
+
+  it('compact keeps the short reading and opens usage in one click', () => {
     const view = render(<StatsPills {...props()} usePerformanceUsage={selector => selector('compact')} />)
     expect(view.container.textContent).toBe('20 tok/sCache hit 90%')
-    expect(view.queryByRole('button')).toBeNull()
+    const compact = view.getByRole('button')
+    fireEvent.click(compact)
+    expect(view.getByRole('dialog').textContent).toContain('105')
+    fireEvent.click(compact)
     fireEvent.mouseOver(view.getByText('20 tok/s'))
     expect(view.queryByRole('dialog')).toBeNull()
     view.rerender(<StatsPills {...props()} />)
@@ -202,8 +307,8 @@ describe('composer stats pills', () => {
     expect(tokens.textContent).toContain('Cache hit90%')
     expect(tokens.textContent).toContain('Uncached input10 tok')
     expect(tokens.textContent).toContain('Cached input90 tok')
-    // A session that never wrote cache drops the row rather than showing 0.
-    expect(tokens.textContent).not.toContain('Cache write')
+    expect(tokens.textContent).toContain('Cache write0 tok')
+    expect(tokens.textContent).toContain('ScopeSelected session')
     expect(tokens.textContent).toContain('Output5 tok')
     // The time split lives on the counts pill's own dialog, not here.
     expect(dialog.textContent).not.toContain('LLM time')
@@ -331,12 +436,12 @@ describe('composer stats pills', () => {
       expect(view.getByRole('dialog').firstChild?.textContent).toBe('Session statistics1 turns 1 steps')
     })
 
-    it('pins a cut-off static reading on tap', () => {
+    it('opens compact usage on tap even when clipped', () => {
       const view = renderCut(true, 'compact')
       const plainPill = view.getByText('Cache hit 90%').parentElement!
       fireEvent.pointerDown(plainPill, { pointerType: 'touch' })
       fireEvent.click(plainPill)
-      expect(tooltipText(view)).toBe('Cache hit 90%')
+      expect(view.getByRole('dialog').textContent).toContain('105')
     })
   })
 

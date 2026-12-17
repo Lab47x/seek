@@ -9,7 +9,7 @@ export type { TaskUsageProjection } from './task-projection.ts'
 import type { SessionProjectionSummaryExcluded } from '@deepseek-ai/dsh-session-projection/types'
 
 /**
- * Durable cumulative provider usage for a complete session log.
+ * Durable provider usage for the selected session. A worker excludes its inherited prefix.
  *
  * The four buckets are disjoint. In particular, reasoning tokens are already
  * included in `outputTokens` and are not accumulated again.
@@ -19,6 +19,15 @@ export interface TokenUsageProjection {
   outputTokens: number
   cacheReadTokens: number
   cacheWriteTokens: number
+  /** Settled attempts, including attempts without a usage report. */
+  attempts?: number | undefined
+  /** At least one attempt lacks an exact total. Counts are lower bounds. */
+  partial?: boolean | undefined
+  /** Cache reads or writes omitted by at least one attempt. */
+  partialRead?: boolean | undefined
+  partialWrite?: boolean | undefined
+  /** Worker-only prefix usage, excluded from every counter above. */
+  inherited?: { tokens: number; partial: boolean } | undefined
   /** Provider total above the classified buckets, when present. */
   unclassifiedTokens?: number | undefined
 }
@@ -73,7 +82,7 @@ export interface ContextBreakdownProjection {
 
 declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionMap {
-    /** Provider-reported usage accumulated across the complete durable log. */
+    /** Session usage with worker-owned and inherited tokens kept separate. */
     tokenUsage: TokenUsageProjection
     taskUsage: SessionProjectionSummaryExcluded<TaskUsageProjection>
     /** Newest request pressure paired with the newest known route capacity. */

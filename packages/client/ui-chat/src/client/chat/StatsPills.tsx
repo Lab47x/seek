@@ -6,7 +6,7 @@ import { IconDatabaseOutlineRegular, IconGaugeOutlineRegular, Tooltip } from '@d
 import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { InjectFace } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
-import type { TokenUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
+import type { TaskUsageProjection, TokenUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
 import type { ChatViewSlotProps, PerformanceUsageInjected } from '../contract/slots.ts'
 import { formatTokensPerSecond } from './message-chrome.ts'
 import { formatCacheHitPercent, formatExactTokens, formatTokens } from './token-format.ts'
@@ -31,24 +31,25 @@ export function formatDuration(ms: number, t: ChatViewSlotProps['t']): string {
 }
 
 /**
- * Display-ready cache-hit share of prompt-side input over the whole durable log.
+ * Display-ready cache-hit share of prompt-side input for the selected usage scope.
  * @param usage - the session's token-usage projection value.
  * @returns integer text when integer rounding stays below 100, otherwise the
  * minimum decimal precision that still rounds below 100; a full hit returns
  * 100, and no billed input returns null.
  */
 export function cacheHitPercent(usage: TokenUsageProjection): string | null {
+  if (usage.partial || usage.partialRead || usage.unclassifiedTokens) return null
   const denominator = billedInputTokens(usage)
   return formatCacheHitPercent(usage.cacheReadTokens, denominator)
 }
 
 /**
- * Sum the three disjoint prompt-side billing buckets.
+ * Include prompt tokens that lack a cache classification.
  * @param usage - the session's token-usage projection value.
  * @returns billed input tokens.
  */
 export function billedInputTokens(usage: TokenUsageProjection): number {
-  return usage.uncachedInputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
+  return usage.uncachedInputTokens + usage.cacheReadTokens + usage.cacheWriteTokens + (usage.unclassifiedTokens ?? 0)
 }
 
 type Translate = ChatViewSlotProps['t']
@@ -215,56 +216,129 @@ export const ActivityPill = memo(function ActivityPill({ useProjection, usePerfo
   )
 })
 
-/** Whole-log token total and cache hit; Compact keeps only the cache hit. */
+/** Incomplete counters with no known tokens provide no useful lower bound. */
+function measuredCount(value: number, partial: boolean, t: Translate): string {
+  if (!partial) return exactCount(value, t)
+  if (value === 0) return t('stats.task.unknown')
+  return `≥ ${exactCount(value, t)}`
+}
+
+function taskCounters(task: TaskUsageProjection): TokenUsageProjection {
+  return {
+    uncachedInputTokens: task.input,
+    outputTokens: task.output,
+    cacheReadTokens: task.read,
+    cacheWriteTokens: task.write,
+    unclassifiedTokens: task.unclassified,
+    partialRead: task.partialRead,
+    partialWrite: task.partialWrite,
+    partial: task.unknown > 0 || task.unsettled > 0 || task.calls === 0,
+  }
+}
+
+/** Task attribution overlaps the prompt and output counters. */
+function TaskDetails({ task, t }: { task: TaskUsageProjection; t: Translate }) {
+  const prefix = task.prefix?.change
+  const partial = task.unknown > 0 || task.unsettled > 0
+  let cost = t('stats.task.unknown')
+  if (task.calls > 0 && !partial && task.unpriced === 0 && task.rateVersion !== null) {
+    cost = task.usd.toLocaleString(undefined, { maximumSignificantDigits: 8 })
+  }
+  return (
+    <>
+      <dt>{t('stats.task.calls')}</dt><dd>{task.calls}{task.callLimit !== null && ` / ${task.callLimit}`}</dd>
+      <dt>{t('stats.task.tools')}</dt><dd>{task.tools}</dd>
+      {task.failed > 0 && <><dt>{t('stats.task.failed')}</dt><dd>{task.failed}</dd></>}
+      {task.unsettled > 0 && <><dt>{t('stats.task.pending')}</dt><dd>{task.unsettled}</dd></>}
+      {task.previousUnsettled > 0 && <><dt>{t('stats.task.previous')}</dt><dd>{task.previousUnsettled}</dd></>}
+      <dt>{t('stats.task.cost')}</dt><dd>{cost}</dd>
+      {task.rateVersion && (
+        <>
+          <dt>{t('stats.task.rate')}</dt>
+          <dd className={dialogCss.route}>{task.mixedRates ? t('stats.task.mixed') : task.rateVersion}</dd>
+        </>
+      )}
+      {task.workers > 0 && <><dt>{t('stats.task.workers')}</dt><dd>{measuredCount(task.workers, partial, t)}</dd></>}
+      {task.retries > 0 && <><dt>{t('stats.task.retries')}</dt><dd>{measuredCount(task.retries, partial, t)}</dd></>}
+      {task.summaries > 0 && <><dt>{t('stats.task.summaries')}</dt><dd>{measuredCount(task.summaries, partial, t)}</dd></>}
+      {task.afterCutCalls > 0 && (
+        <>
+          <dt>{t('stats.task.afterCut', { calls: task.afterCutCalls })}</dt>
+          <dd>{measuredCount(task.afterCut, partial, t)}</dd>
+        </>
+      )}
+      {prefix && (
+        <>
+          <dt>{t('stats.task.prefix')}</dt>
+          <dd>{t(prefix === 'tools' ? 'stats.task.toolsChanged' : `stats.task.${prefix}`)}</dd>
+        </>
+      )}
+    </>
+  )
+}
+
+/** Workers report only local attempts. Root task reservations include their workers. */
 export const UsagePill = memo(function UsagePill({ useProjection, usePerformanceUsage, t }: StatPillProps) {
   const mode = usePerformanceUsage(value => value)
-  const usage = useProjection('tokenUsage')
-  // Gated on actual token activity: a session whose steps all settled without
-  // billing (e.g. every request failed) shows no usage pill.
-  if (usage === undefined || (billedInputTokens(usage) === 0 && usage.outputTokens === 0)) return null
-  const cacheHit = cacheHitPercent(usage)
-  const cacheHitText = cacheHit !== null ? t('stats.cacheHit', { percent: cacheHit }) : null
+  const session = useProjection('tokenUsage')
+  const ledger = useProjection('taskUsage')
+  const task = ledger && !ledger.workerView && (ledger.invalid || ledger.calls > 0 || ledger.tools > 0 || ledger.previousUnsettled > 0)
+    ? ledger : undefined
   const icon = <IconDatabaseOutlineRegular />
-  if (mode === 'compact') {
-    return cacheHitText === null ? null : <PlainPill stat="usage" icon={icon} {...reading(cacheHitText, null)} />
+  if (task?.invalid) {
+    return (
+      <DialogPill stat="usage" icon={icon} {...reading(t('stats.task.unknown'), null)} title={t('stats.task.title')}>
+        {t('stats.task.invalid')}
+      </DialogPill>
+    )
   }
-  // Same aggregate as the Turn pill's totalTokens: every prompt-side billing bucket plus output.
+  const usage = task ? taskCounters(task) : session
+  if (usage === undefined) return null
   const total = billedInputTokens(usage) + usage.outputTokens
-  const totalText = t('message.turnUsage.count', { count: formatTokens(total, t) })
+  const inherited = usage.inherited
+  if (!task && !usage.attempts && !total && !inherited?.tokens && !inherited?.partial) return null
+  const partial = !!usage.partial
+  const percent = cacheHitPercent(usage)
+  let coverage = percent === null ? null : t('stats.cacheHit', { percent })
+  if (partial) coverage = t('stats.task.partial')
+  if (task && task.unsettled > 0) coverage = t('stats.task.pending')
+  const exact = measuredCount(total, partial, t)
+  const short = partial ? exact : t('message.turnUsage.count', { count: formatTokens(total, t) })
+  const compact = mode === 'compact' || (partial && total === 0)
+  let title = t('stats.dialog.usageTitle')
+  if (task) title = t('stats.task.title')
+  if (inherited) title = t('stats.task.worker')
   return (
     <DialogPill
-      stat="usage"
-      icon={icon}
-      {...reading(totalText, cacheHitText)}
-      title={t('stats.dialog.usageTitle')}
-      titleValue={exactCount(total, t)}
+      stat="usage" icon={icon}
+      {...(compact ? reading(coverage ?? short, null) : reading(short, coverage))}
+      title={title} titleValue={exact}
     >
-      {/* jscpd:ignore-start -- the session-total bucket rows deliberately mirror
-          TurnUsagePanel's per-turn dl: same skin, different data contract (the
-          buckets are always present here; per-turn fields are optional). A
-          session that never wrote cache drops the row, as the per-turn panel
-          drops its absent fields. */}
       <dl className={dialogCss.details} data-session-stats-usage>
-        {cacheHit !== null && (
+        {!task && !inherited && <><dt>{t('stats.task.scope')}</dt><dd>{t('stats.task.session')}</dd></>}
+        {inherited && (
           <>
-            <dt>{t('message.turnUsage.cacheHit')}</dt>
-            <dd>{`${cacheHit}%`}</dd>
+            <dt>{t('stats.task.inherited')}</dt>
+            <dd>{measuredCount(inherited.tokens, inherited.partial, t)}</dd>
           </>
         )}
+        <dt>{t('message.turnUsage.cacheHit')}</dt><dd>{percent === null ? t('stats.task.unknown') : `${percent}%`}</dd>
         <dt>{t('message.turnUsage.input')}</dt>
-        <dd>{exactCount(usage.uncachedInputTokens, t)}</dd>
+        <dd>{measuredCount(usage.uncachedInputTokens, partial || !!usage.unclassifiedTokens, t)}</dd>
         <dt>{t('message.turnUsage.cacheRead')}</dt>
-        <dd>{exactCount(usage.cacheReadTokens, t)}</dd>
-        {usage.cacheWriteTokens !== 0 && (
+        <dd>{measuredCount(usage.cacheReadTokens, partial || !!usage.partialRead, t)}</dd>
+        <dt>{t('message.turnUsage.cacheWrite')}</dt>
+        <dd>{measuredCount(usage.cacheWriteTokens, partial || !!usage.partialWrite, t)}</dd>
+        <dt>{t('message.turnUsage.output')}</dt>
+        <dd>{measuredCount(usage.outputTokens, partial, t)}</dd>
+        {!!usage.unclassifiedTokens && (
           <>
-            <dt>{t('message.turnUsage.cacheWrite')}</dt>
-            <dd>{exactCount(usage.cacheWriteTokens, t)}</dd>
+            <dt>{t('stats.task.unclassified')}</dt>
+            <dd>{measuredCount(usage.unclassifiedTokens, partial, t)}</dd>
           </>
         )}
-        <dt>{t('message.turnUsage.output')}</dt>
-        <dd>{exactCount(usage.outputTokens, t)}</dd>
+        {task && <TaskDetails task={task} t={t} />}
       </dl>
-      {/* jscpd:ignore-end */}
     </DialogPill>
   )
 })

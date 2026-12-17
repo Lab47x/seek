@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { LlmError } from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions, StreamChunk, TokenUsage, ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, GenerateOptions, StreamChunk, TokenUsage, ToolCallId } from '@deepseek-ai/dsh-llm'
 
 /**
  * Reject arrays and null at the App Server protocol parser.
@@ -70,18 +70,22 @@ export const instructions = [
   'Never use native Codex tools. The only available actions are the supplied Seek tools.',
   'To request an action, return calls containing the exact tool name and a JSON object encoded as a string in arguments.',
   'Wait for tool results in a subsequent request. Do not claim actions that have not occurred.',
+  'A continuation supplies toolCallIds for your preceding calls in order, followed by only the new messages.',
   'For a final answer return the response as text and an empty calls array.',
 ].join(' ')
 
 /**
- * Build an isolated turn from the logged request, excluding provider-private message metadata.
+ * Build a full turn or the tool results extending a verified prefix, excluding provider-private message metadata.
  * @param threadId - id returned by thread/start.
  * @param request - assembled Seek conversation and active tools.
+ * @param continuation - Matched history length and the ids assigned to the preceding calls. Omit for full history.
  * @returns turn/start parameters with the required response schema.
  */
-export function turnParams(threadId: string, request: GenerateOptions): Record<string, unknown> {
+export function turnParams(
+  threadId: string, request: GenerateOptions, continuation?: { length: number; toolCallIds: ToolCallId[] },
+): Record<string, unknown> {
   validateControls(request)
-  const messages = request.messages.map((message) => {
+  const messages = request.messages.slice(continuation?.length ?? 0).map((message) => {
     const content = message.content.filter(block => block.type !== 'reasoning')
     if (content.some(block => block.type === 'image' || block.type === 'file')) {
       throw new LlmError('Codex CLI supports text only. Choose an attachment-capable model.', 'UNSUPPORTED_CONTENT')
@@ -91,7 +95,9 @@ export function turnParams(threadId: string, request: GenerateOptions): Record<s
       ...message.role === 'tool' ? { toolCallId: message.toolCallId, isError: message.isError } : {},
     }
   })
-  const text = JSON.stringify({ system: request.system, tools: request.tools, messages })
+  const text = continuation
+    ? JSON.stringify({ toolCallIds: continuation.toolCallIds, messages })
+    : JSON.stringify({ system: request.system, tools: request.tools, messages })
   return {
     ...request.reasoningEffort === undefined ? {} : { effort: request.reasoningEffort },
     threadId, input: [{ type: 'text', text, text_elements: [] }],
@@ -149,9 +155,10 @@ export class CodexReply {
    * Validate the complete answer before yielding any tool invocation.
    * @param raw - final structured model answer.
    * @param request - source of the current tool declarations.
+   * @param answer - Optional destination for the exact blocks to match against the next request.
    * @returns remaining text and validated tool calls, followed by the terminal reason.
    */
-  *finish(raw: string, request: GenerateOptions): Generator<StreamChunk, 'stop' | 'tool-calls'> {
+  *finish(raw: string, request: GenerateOptions, answer?: ContentBlock[]): Generator<StreamChunk, 'stop' | 'tool-calls'> {
     const { text, calls } = parseObject(raw)
     if (typeof text !== 'string' || !text.startsWith(this.text) || !Array.isArray(calls) || (!text && !calls.length)) {
       throw new LlmError('Codex returned an incomplete answer.', 'INVALID_RESPONSE')
@@ -167,12 +174,16 @@ export class CodexReply {
     let index = 0
     if (text) {
       yield* this.append(text.slice(this.text.length))
-      yield { type: 'block-end', index: index++, block: { type: 'text', text } }
+      const block = { type: 'text' as const, text }
+      answer?.push(block)
+      yield { type: 'block-end', index: index++, block }
     }
     for (const call of checked) {
       yield { type: 'block-start', index, blockType: 'tool-call' }
       yield { type: 'tool-call-delta', index, id: call.id, name: call.name, argumentsDelta: call.arguments }
-      yield { type: 'block-end', index: index++, block: { type: 'tool-call', ...call } }
+      const block = { type: 'tool-call' as const, ...call }
+      answer?.push(block)
+      yield { type: 'block-end', index: index++, block }
     }
     return calls.length ? 'tool-calls' : 'stop'
   }

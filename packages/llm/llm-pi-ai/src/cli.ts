@@ -17,6 +17,7 @@ import { SubprocessExecutableNotFoundError } from '@deepseek-ai/dsh-subprocess'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import z from '@deepseek-ai/schemastery'
 import { validateControls } from './cli-protocol.ts'
+import { CodexThreads } from './cli-thread.ts'
 import { runServer, type CodexModel } from './cli-server.ts'
 
 export const name = 'seek-cli'
@@ -33,6 +34,8 @@ export interface Config {
   skipSetup: Volatile<boolean>
   discoveryTimeoutMs: number
   requestTimeoutMs: number
+  /** Idle lifetime between verified tool steps. Zero disables thread reuse. */
+  threadIdleMs: number
   graceMs: number
   contextWindow: number
 }
@@ -45,6 +48,7 @@ export const Config = z.object({
   skipSetup: z.boolean().default(false).volatile(),
   discoveryTimeoutMs: delay().default(30000),
   requestTimeoutMs: delay().default(600000),
+  threadIdleMs: z.number().step(1).min(0).max(MAX_TIMER_DELAY_MS).default(60000),
   graceMs: delay().default(1000),
   contextWindow: z.number().step(1).min(1).default(128000),
 })
@@ -168,16 +172,19 @@ class CodexAdapter extends LlmAdapter {
   constructor(
     private readonly installed: InstalledClis,
     private readonly config: Config,
+    private readonly threads: CodexThreads,
     private readonly changed: () => void,
   ) { super() }
 
   async dispose(): Promise<void> {
     this.lifetime.abort()
+    await this.threads.dispose()
     await Promise.allSettled([...this.discoveries, ...Array.from(this.streams, stream => stream.return(undefined))])
   }
 
   invalidate(): void {
     this.generation++
+    this.threads.clear()
     if (!this.catalog) return
     this.catalog = undefined
     if (!this.lifetime.signal.aborted) this.changed()
@@ -277,7 +284,7 @@ class CodexAdapter extends LlmAdapter {
     try {
       const connection = await this.installed.open(signal, this.config.graceMs, selection)
       if (selection !== this.config.installation.get() || !this.config.enabled.get()) throw reconnect()
-      yield* runServer(connection, options)
+      yield* runServer(connection, options, this.threads)
     } catch (error) {
       if (error instanceof LlmError && (error.code === 'AUTH' || error.code === 'NO_ADAPTER')) this.invalidate()
       throw error
@@ -293,7 +300,11 @@ class CodexAdapter extends LlmAdapter {
 export function apply(ctx: Context, config: Config): void {
   ctx.inject(['settings'], (child) => { child.effect(() => child.settings.configure({ auto: false }, ctx.fiber)) })
   let registration: AdapterRegistrationHandle | undefined
-  const adapter = new CodexAdapter(new InstalledClis(ctx), config, () => { registration?.replace([provider]) })
+  const threads = new CodexThreads(ctx, config.threadIdleMs)
+  ctx.on('session/event', (session, event) => {
+    if (event.type === 'turn/end') threads.clear(session.id)
+  })
+  const adapter = new CodexAdapter(new InstalledClis(ctx), config, threads, () => { registration?.replace([provider]) })
   ctx.effect(() => () => adapter.dispose(), 'seek-cli: close active connections')
   ctx.llm.registerModelDiscovery(name, (request, signal) => adapter.discover(request.provider, signal))
   let installation = config.installation.get()
@@ -304,6 +315,7 @@ export function apply(ctx: Context, config: Config): void {
     }
     if (config.enabled.get()) registration ??= ctx.llm.registerAdapter([provider], adapter)
     else if (registration) {
+      adapter.invalidate()
       registration()
       registration = undefined
     }

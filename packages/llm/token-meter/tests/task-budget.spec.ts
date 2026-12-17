@@ -3,7 +3,9 @@ import { describe, expect, it, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { LlmAdapter, ToolCallId, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
-import { SessionId, type Session } from '@deepseek-ai/dsh-session'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { CompactionId } from '@deepseek-ai/dsh-compaction/types'
+import { SessionId, SessionSeq, type Session } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import {
@@ -82,6 +84,24 @@ function claim(root: Session, prompt = createUserMessage({ source: { kind: 'user
 }
 
 describe('task admission and settlement', () => {
+  it('measures only the first five lead calls after the latest cut, across user claims', async () => {
+    const { root, call, usage } = await setup({})
+    const cut = () => root.append('compaction/summary', {
+      compactionId: brandString<CompactionId>(randomUUID()), summary: [{ type: 'text', text: 'summary' }],
+      shadowedRange: { start: SessionSeq(0), end: SessionSeq(0) }, shadowedSeqs: [SessionSeq(0)],
+      shadowedTokenCount: 100, provider: 'fixture', model: 'test',
+    })
+    claim(root)
+    for (let window = 0; window < 2; window++) {
+      cut()
+      await call(root, { purpose: 'compaction' })
+      expect(usage()).toMatchObject({ afterCutCalls: 0, afterCut: 0 })
+      claim(root)
+      for (let i = 0; i < 6; i++) await call()
+      expect(usage()).toMatchObject({ calls: 6, afterCutCalls: 5, afterCut: 120, total: 144 })
+    }
+  })
+
   it('keeps failed summary spend on a returned inbox claim', async () => {
     const { root, call, usage, fixture } = await setup({ maxCalls: 2 })
     const prompt = claim(root)
