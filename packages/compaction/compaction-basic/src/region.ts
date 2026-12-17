@@ -17,14 +17,18 @@ import {
 } from '@deepseek-ai/dsh-compaction'
 import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
-import { createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
-import type { Message, UserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, HarnessError, LlmError } from '@deepseek-ai/dsh-llm'
+import type { Message, UserMessage, TextBlock } from '@deepseek-ai/dsh-llm'
 import type { TokenMeasurement, TokenMeter } from '@deepseek-ai/dsh-token-meter'
-import { SessionSeq, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
+import type { SessionSeq, Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { handoff } from './handoff.ts'
 import { frameSummary } from './summarizer.ts'
 import type { SummarizationInput, SummaryResult } from './summarizer.ts'
+import type { CompactionEntryState } from './entry-state.ts'
+
 interface RegionDependencies {
+  readonly entry: (session: Session) => CompactionEntryState
   readonly meter: TokenMeter
   summarize(input: SummarizationInput, agent: Agent, signal?: AbortSignal): Promise<SummaryResult>
   recover(error: unknown, agent: Agent, sourceEventSeqs: readonly SessionSeq[], signal?: AbortSignal): boolean
@@ -47,6 +51,7 @@ interface PreparedCompaction extends SurfaceSelection {
   /** Route-priced total of the selected span; the shrink comparison's unit. */
   readonly shadowedRouteTokenCount: number
   readonly input: SummarizationInput
+  readonly evidence: readonly TextBlock[]
 }
 
 type SummarizedCompaction = PreparedCompaction & SummaryResult & {
@@ -62,12 +67,6 @@ interface CompactionTransactionOptions {
   readonly flush?: () => Promise<void>
   /** Manual command that initiated this transaction, when present. */
   readonly sourceCommandId?: CommandId
-}
-
-interface CompactionEntryState {
-  readonly openTurn: number | null
-  readonly unmatchedCompactionStart: SessionEvent<'compaction/start'> | undefined
-  readonly latestEndSeedSeq: SessionSeq | undefined
 }
 
 /**
@@ -182,12 +181,8 @@ export async function compactSurfaceRegion(
 ): Promise<CompactionResult> {
   if (options.owner === null) signal?.throwIfAborted()
   const selection = validateSurfaceRegion(session, start, end)
-  const entryState = inspectCompactionEntryState(session)
-  assertCompactionInactive(
-    entryState.unmatchedCompactionStart,
-    entryState.latestEndSeedSeq,
-    'compaction',
-  )
+  const entryState = dependencies.entry(session)
+  assertNoActiveCompaction(entryState, 'compaction')
 
   let owner: number | null
   if (options.owner === null) {
@@ -230,7 +225,7 @@ export async function compactSurfaceRegion(
       assertStable,
       signal,
     )
-    if (options.owner === null) signal?.throwIfAborted()
+    signal?.throwIfAborted()
     assertStable(dependencies, session, summarized)
     stage = 'commit'
     const pending = commitCompactionBody(session, startEvent, summarized)
@@ -243,7 +238,7 @@ export async function compactSurfaceRegion(
     if (!closing) {
       closing = true
       try {
-        session.append('compaction/end', { ...lifecycle, error: errorChain(error) })
+        session.append('compaction/end', { ...lifecycle, error: 'Compaction failed. Check the summary model and available context.' })
         closed = true
       } catch (closeError: unknown) {
         failure = { error: closeError, stage: 'commit' }
@@ -294,43 +289,21 @@ function throwManualFailure(failure: TransactionFailure): never {
   }
   throw new ManualCompactionError(
     'summary',
-    'manual compaction could not produce a smaller summary',
+    'manual compaction could not produce a smaller summary. Narrow the task or select a larger model.',
     { cause: failure.error },
   )
 }
 
 /**
- * Reject a durable unmatched compaction marker unless a later constructor-seed
- * boundary proves that its owner belongs to an earlier session lifecycle.
- * @param unmatchedCompactionStart - latest unmatched opening marker, if any.
- * @param latestEndSeedSeq - newest constructor-seed boundary, if any.
+ * Refuse overlapping compactions after awaiting model or policy resolution.
+ * @param entry - current session projection.
  * @param stage - operation label included in the busy diagnostic.
  */
-function assertCompactionInactive(
-  unmatchedCompactionStart: SessionEvent<'compaction/start'> | undefined,
-  latestEndSeedSeq: SessionSeq | undefined,
-  stage: string,
-): void {
-  if (unmatchedCompactionStart === undefined
-    || (latestEndSeedSeq !== undefined
-      && latestEndSeedSeq > unmatchedCompactionStart.seq)) return
+export function assertNoActiveCompaction(entry: CompactionEntryState, stage: string): void {
+  if (!entry.active) return
   throw new ManualCompactionError(
     'busy',
     `${stage}: compaction already in progress; the session compaction lock is already active`,
-  )
-}
-
-/**
- * Recheck the durable compaction lock after an asynchronous policy decision.
- * @param session - session whose latest marker state is inspected.
- * @param stage - operation label included in the busy diagnostic.
- */
-export function assertNoActiveCompaction(session: Session, stage: string): void {
-  const entryState = inspectCompactionEntryState(session)
-  assertCompactionInactive(
-    entryState.unmatchedCompactionStart,
-    entryState.latestEndSeedSeq,
-    stage,
   )
 }
 
@@ -385,7 +358,7 @@ function prepareCompaction(
     // route-priced `tokens` instead.
     shadowedTokenCount: selectedNodes.reduce((total, node) => total + node.heuristicTokens, 0),
     shadowedRouteTokenCount: selectedNodes.reduce((total, node) => total + node.tokens, 0),
-    input: buildSummarizationInput(session, selection.shadowedSeqs),
+    ...buildSummarizationInput(session, selection.shadowedSeqs),
   }
 }
 
@@ -414,7 +387,7 @@ async function summarizeCompaction(
     }
   }
   const checkpointMessage = createUserMessage({
-    content: frameSummary(summaryResult.summary),
+    content: [...frameSummary(summaryResult.summary), ...prepared.evidence],
     source: compactCheckpointSource(compactionId, sourceCommandId),
   })
   // The checkpoint is text-only, so its fixed-heuristic price IS its route
@@ -422,8 +395,9 @@ async function summarizeCompaction(
   // question — does the replacement lower the next request's pressure.
   const framedSummaryTokenCount = dependencies.meter.estimateMessage(checkpointMessage)
   if (framedSummaryTokenCount >= prepared.shadowedRouteTokenCount) {
-    throw new Error(
-      `summary is not smaller than the shadowed content (${framedSummaryTokenCount} estimated framed tokens >= ${prepared.shadowedRouteTokenCount})`,
+    throw new HarnessError(
+      `summary is not smaller than the shadowed content (${framedSummaryTokenCount} estimated framed tokens >= ${prepared.shadowedRouteTokenCount}). Narrow the task or choose a larger model.`,
+      'COMPACTION_NOT_SMALLER',
     )
   }
   return {
@@ -536,71 +510,30 @@ function completeCompaction(
 }
 
 /**
- * Reconstruct the last routed request's cacheable prefix for the shadowed
- * region: the system prompt held by the `system/message` at surface node 0,
- * the header's tool schemas, then the region's own derived messages in surface
- * order. The summarizer appends only the compaction instruction after this, so
- * the call is a genuine prefix of the conversation and reuses the provider's
- * KV cache. A surface without a system head, or whose head projects to no
- * message, contributes no leading system message.
- * @param session - session supplying the surface head, request header, and per-node projection.
- * @param shadowedSeqs - the surface-node seqs, in order, being compacted.
- * @returns the replayed conversation prefix to condense.
+ * Derive the selected messages without reusing a prior tool authorization.
+ * @param session - session owning the selected history.
+ * @param shadowedSeqs - selected surface identities in order.
+ * @returns the system head, when present, followed by the selected region.
  */
 function buildSummarizationInput(
   session: Session,
   shadowedSeqs: readonly SessionSeq[],
-): SummarizationInput {
-  const header = session.requestHeader()
+): Pick<PreparedCompaction, 'input' | 'evidence'> {
   // shadowedSeqs are current surface seqs, so the surface has a node 0.
   // oxlint-disable-next-line typescript/no-non-null-assertion
   const head = systemHead(session, session.surface.nodes[0]!)
   const system = head === undefined ? null : session.deriveEventMessage(head)
-  const regionMessages = shadowedSeqs
-    // shadowedSeqs are current surface seqs, so each is a valid log index.
-    // Existing Session history read; migration deferred.
-    // oxlint-disable-next-line typescript/no-non-null-assertion, typescript/no-deprecated
-    .map(seq => session.deriveEventMessage(session.eventAt(seq)!))
-    .filter((message): message is Message => message !== null)
+  const read = (seq: SessionSeq): SessionEvent => {
+    // oxlint-disable-next-line typescript/no-deprecated -- Selected compaction inputs and the records cited by a prior checkpoint.
+    const event = session.eventAt(seq)
+    if (!event) throw new LlmError('Missing compaction source. Keep the current history.', 'INVALID_REPLAY_STATE')
+    return event
+  }
+  const selected = shadowedSeqs.map(read)
+  const regionMessages = selected.map(event => session.deriveEventMessage(event))
+    .filter((message): message is Message => message !== null && message.role !== 'developer')
   return {
-    ...header?.tools === undefined ? {} : { tools: header.tools },
-    messages: system === null ? regionMessages : [system, ...regionMessages],
+    input: { messages: system === null ? regionMessages : [system, ...regionMessages] },
+    evidence: handoff(selected, read),
   }
-}
-
-/** Inspect open-turn, unmatched-compaction, and latest seed-boundary state independently. */
-function inspectCompactionEntryState(session: Session): CompactionEntryState {
-  let openTurn: number | null = null
-  let openTurnStateKnown = false
-  let unmatchedCompactionStart: SessionEvent<'compaction/start'> | undefined
-  let compactionEntryStateKnown = false
-  let latestEndSeedSeq: SessionSeq | undefined
-  for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
-    // Existing Session history read; migration deferred.
-    // oxlint-disable-next-line typescript/no-non-null-assertion, typescript/no-deprecated
-    const event = session.eventAt(SessionSeq(seq))!
-    if (latestEndSeedSeq === undefined && event.type === 'session/end-seed') {
-      latestEndSeedSeq = event.seq
-    }
-    if (!compactionEntryStateKnown) {
-      if (event.type === 'compaction/start') {
-        unmatchedCompactionStart = event
-        compactionEntryStateKnown = true
-      } else if (event.type === 'compaction/end') {
-        compactionEntryStateKnown = true
-      }
-    }
-    if (!openTurnStateKnown) {
-      if (event.type === 'turn/start') {
-        openTurn = event.data.turn
-        openTurnStateKnown = true
-      } else if (event.type === 'turn/end') {
-        openTurnStateKnown = true
-      }
-    }
-    if (openTurnStateKnown
-      && compactionEntryStateKnown
-      && latestEndSeedSeq !== undefined) break
-  }
-  return { openTurn, unmatchedCompactionStart, latestEndSeedSeq }
 }

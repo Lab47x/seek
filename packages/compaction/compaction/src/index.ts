@@ -91,6 +91,14 @@ declare module '@deepseek-ai/cordis' {
   }
   interface Events {
     /**
+     * Supply a request limit when the adapter omits public context metadata.
+     * The first positive window applies only to compaction and admission.
+     * @param provider - provider owning the routed model.
+     * @param model - exact model id.
+     * @mode bail
+     */
+    'compaction/context-window'(provider: string, model: string): number | undefined
+    /**
      * Recover a failed summary request by synchronously recording a durable
      * change to its selected input. Return true only after making progress;
      * the provider re-derives and re-prices the selection before retrying.

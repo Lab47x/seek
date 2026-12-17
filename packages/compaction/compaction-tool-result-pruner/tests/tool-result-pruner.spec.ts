@@ -132,6 +132,11 @@ describe('tool-result pruning configuration', () => {
 })
 
 describe('ToolResultPruner content transform', () => {
+  it.each([5000, 25000])('keeps diagnostics and exit status across a %i-character middle', (padding) => {
+    const text = 'x'.repeat(padding) + ' AssertionError: parser.ts:27 ' + 'y'.repeat(padding) + '[exit code: 1]'
+    expect(service().pruneContent([{ type: 'text', text }])).toBeNull()
+  })
+
   it('measures text code points only and skips content within threshold', () => {
     const prune = service()
     const blocks = [

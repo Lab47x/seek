@@ -22,6 +22,8 @@ interface SaveTextSpill {
   suggestedName: string
   /** The full text to persist (UTF-8). */
   content: string
+  /** If supplied, call synchronously with the final reference before persisting. A throw cancels the save. */
+  checkReference?: (ref: SpillRef) => void
 }
 ```
 
@@ -89,7 +91,7 @@ type SpillLocator = Branded<'SpillLocator'>
 
 `SpillStore`（`ctx.spillStore`，定义于 [`packages/spill/spill/src/index.ts`](../../packages/spill/spill/src/index.ts)）是只有一个方法的抽象服务：`saveText(input) → Promise<SpillRef>`。它持久保存完整的 `content`，并在实际存储失败（权限、ENOSPC、后端不可用）时拒绝。该 seam 只负责存储：不负责保留策略、工具结果替换或检索／搜索 API。
 
-本地后端（[dsh-spill-local](../../packages/spill/spill-local)）写入 `<root>/session-<hash>/<random>-<safeName>`：根目录是已配置或延迟创建的私有（0700）目录，会话子目录采用 `sha256(sessionId)`，并通过排他且仅所有者可访问的写入（`open(path, 'wx', 0o600)`）防止预先植入的符号链接重定向写入。其 `locator` 是本地路径，`retrievalHint` 则告知模型在该路径上使用 `read` 或 `grep`。策略消费方（[dsh-spill-policy](../../packages/spill/spill-policy)）会把超过 `maxInlineTokens` 的图文结果替换为按原顺序保留的首尾内容和 spill 地址；该过程尽力而为：保存失败时保留原始内联结果，而不会把成功的调用变成 `isError`。
+[本地存储](../../packages/spill/spill-local) 在私有目录 `<root>/session-<hash>/<random>-<safeName>` 排他创建仅所有者可读写的文件。它声明 `supportsReferenceCheck`，在写入前将实际路径、大小和读取提示提供给[策略](../../packages/spill/spill-policy)。提示被拒绝时不会留下文件。保存失败或不支持检查时，模型可见的预览仍受预算约束，原始工具状态保持不变。文件能否继续访问取决于当前读取权限和清理情况。
 
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
@@ -109,7 +111,7 @@ Semantics every implementation must honor:
 
 - saveText persists the FULL `content` verbatim and returns an opaque locator, exact byte length, and model-facing retrieval guidance.
 - Storage is scoped by the request's SaveTextSpill.owner session; the backend chooses a private (not world-readable) location and a collision-free name derived from — never equal to — the caller's `suggestedName`.
-- `saveText` REJECTS on a real storage failure (permissions, ENOSPC, backend unavailable); the caller decides how to degrade (the spill policy treats a rejection as best-effort and keeps the inline result).
+- `saveText` REJECTS on a real storage failure (permissions, ENOSPC, backend unavailable). The spill policy bounds model-facing previews on rejection and leaves log-only program copies intact.
 
 ```ts cordis-catalog
 /**

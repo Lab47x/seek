@@ -57,8 +57,11 @@ it('retains required cwd in the first request after proactive compaction with op
     })
     const harness = await mountAgentLoopTestHarness(ctx)
     const agent = await harness.create(brandString<SessionId>('compaction-admission'), { provider: 'mock', model: 'mock' }, { cwd: root })
+    agent.inject(createUserMessage({
+      content: [{ type: 'text', text: 'Old context evidence. '.repeat(250) }], source: { kind: 'test' },
+    }))
     agent.followup(createUserMessage({
-      content: [{ type: 'text', text: 'Old context evidence. '.repeat(700) + 'Do work once, then finish.' }], source: { kind: 'user' },
+      content: [{ type: 'text', text: 'Do work once, then finish.' }], source: { kind: 'user' },
     }))
     await agent.whenIdle()
     const events = agent.session.snapshotEvents()

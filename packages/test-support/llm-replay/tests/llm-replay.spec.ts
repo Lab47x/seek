@@ -1450,6 +1450,8 @@ describe('installLlmReplay (through the real LlmRuntime)', () => {
     await expect(ctx.llm.resolveModelInfo('deepseek', 'pro')).resolves.not.toHaveProperty('toolUpdate')
     await expect(ctx.llm.resolveModelInfo('deepseek', 'pro')).resolves.not.toHaveProperty('inputModalities')
     await expect(ctx.llm.resolveModelInfo('deepseek', 'pro')).resolves.not.toHaveProperty('context')
+    expect(ctx.bail('compaction/context-window', 'deepseek', 'pro')).toBe(1_000_000)
+    expect(ctx.bail('compaction/context-window', 'external', 'pro')).toBeUndefined()
     // Efforts without a configured default preserve the provider's own default.
     await expect(ctx.llm.resolveModelInfo('deepseek', 'pro')).resolves.toMatchObject({
       reasoning: { efforts: [{ id: 'high', name: 'high' }] },
@@ -1478,6 +1480,7 @@ describe('installLlmReplay (through the real LlmRuntime)', () => {
     expect(await drain(prepared.stream({ ...prepared.config, messages: [] }))).toEqual(TEXT_CHUNKS)
 
     dispose()
+    expect(ctx.bail('compaction/context-window', 'deepseek', 'pro')).toBeUndefined()
     expect(ctx.llm.listProviders()).toEqual([])
   })
 

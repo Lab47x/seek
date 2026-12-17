@@ -7,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { PtcInspectableValue, PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import type { PtcRunRequest, PtcRunSpec, PtcRunResult } from '@deepseek-ai/dsh-ptc-runtime'
-import { estimateContent } from '@deepseek-ai/dsh-token-meter/estimate'
+import { estimateContent, ROLE_OVERHEAD } from '@deepseek-ai/dsh-token-meter/estimate'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { type SessionId } from '@deepseek-ai/dsh-session'
 import type { Session as SessionInterface } from '@deepseek-ai/dsh-session'
@@ -27,10 +27,12 @@ const spillReference = {
 }
 
 class MemorySpillStore extends SpillStore {
+  override readonly supportsReferenceCheck = true
   readonly saves: { input: SaveTextSpill; bytes: Buffer }[] = []
 
   async saveText(input: SaveTextSpill): Promise<SpillRef> {
     const bytes = Buffer.from(input.content, 'utf8')
+    input.checkReference?.({ ...spillReference, bytes: bytes.length })
     this.saves.push({ input, bytes })
     return {
       ...spillReference,
@@ -143,7 +145,7 @@ describe.each([
     it('emits only the formatted spill notice when no preview fits', async () => {
       const original = '雪'.repeat(1_000) + '\n[exit code: 9]'
       const notice = formatSpillNotice({ kind: 'exact', count: Buffer.byteLength(original, 'utf8') }, spillReference)
-      const { content, callId: spilledCallId, saves } = await executeShell(original, nested, name, estimateContent([{ type: 'text', text: notice }]))
+      const { content, callId: spilledCallId, saves } = await executeShell(original, nested, name, estimateContent([{ type: 'text', text: notice }]) + (nested ? 0 : ROLE_OVERHEAD))
       expect(content).toEqual([{ type: 'text', text: notice }])
       expect(saves).toHaveLength(1)
       expect(saves[0]!.input).toMatchObject({

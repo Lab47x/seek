@@ -16,7 +16,7 @@ import type { LlmCallConfig } from '@deepseek-ai/dsh-llm'
 export interface CompactionPolicyConfig {
   /** Window fraction for pressure; capped at context window minus reserved output and `headroomTokens`. Defaults to `0.8`. */
   thresholdRatio?: number
-  /** Additional pressure headroom beyond the routed output reservation. Non-negative integer; defaults to `65536`. */
+  /** Extra tokens reserved after output. Defaults to one quarter of the remaining window, capped at 65,536. */
   headroomTokens?: number
   /** Recent context retained as a fraction of context window minus reserved output tokens. Defaults to `0.16`. */
   retainRatio?: number
@@ -46,7 +46,9 @@ export interface ModelCompactPolicyConfig extends CompactionPolicyConfig {
 export interface BasicCompactionConfig extends CompactionPolicyConfig {
   /** Exact provider/model overrides; duplicate targets fail plugin load. */
   modelPolicies?: ModelCompactPolicyConfig[]
-  /** Enable automatic step-boundary pressure and overflow-recovery listeners. Defaults to `true`. */
+  /** Fraction of the summary window reserved for estimation error. Defaults to 0.01. */
+  summaryMarginRatio?: number
+  /** Enable automatic pressure and overflow recovery. Capacity checks always run. */
   auto?: boolean
 }
 
@@ -59,6 +61,11 @@ export type ResolvedRetention =
 interface ResolvedPolicyFields {
   readonly thresholdRatio: number
   readonly headroomTokens: number
+  /** Only implicit defaults scale down with the available input budget. */
+  readonly adaptiveHeadroom?: true
+  readonly adaptiveSummary?: true
+  /** A generation limit requested explicitly, independent of headroom. */
+  readonly explicitSummaryCap?: true
   readonly summarizationProvider: string
   readonly summarizationModel: string
   readonly maxTokens: number
@@ -70,6 +77,7 @@ interface ResolvedPolicyFields {
 export type ResolvedConfig = ResolvedPolicyFields & ResolvedRetention & {
   readonly modelPolicies: readonly Readonly<ModelCompactPolicyConfig>[]
   readonly auto: boolean
+  readonly summaryMarginRatio: number
 }
 
 /** Fully merged policy for one routed conversation target, before capacity scaling. */
@@ -78,9 +86,10 @@ export type ResolvedTargetPolicy = ResolvedPolicyFields & ResolvedRetention & {
 }
 
 /** One routed model's concrete pressure and retention budget. */
-export type ResolvedCompactSpec = Omit<ResolvedTargetPolicy, 'retainRatio' | 'retainTokens' | 'headroomTokens'> & {
+export type ResolvedCompactSpec = Omit<ResolvedTargetPolicy, 'retainRatio' | 'retainTokens' | 'headroomTokens' | 'adaptiveHeadroom' | 'adaptiveSummary' | 'explicitSummaryCap'> & {
   /** Adapter-declared full window; token budgets below exclude reserved output tokens. */
   readonly contextWindow: number
+  readonly inputCeiling: number
   readonly thresholdTokens: number
   readonly retainTokens: number
 }

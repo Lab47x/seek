@@ -92,7 +92,7 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
   )
   const events = vi.fn<ClientRemote['session']['events']>(async ({ throughSeq }) => ({
     ok: true, value: { cursor: 42, hasMore: false, records: [{ type: 'event', event: {
-      type: 'compaction/summary', seq: throughSeq ?? 42, time: 0, data: { summary: [{ type: 'text', text: '# Summary' }] },
+      type: 'compaction/summary', seq: (throughSeq ?? 43) - 1, time: 0, data: { summary: [{ type: 'text', text: '# Summary' }] },
     } }] },
   }))
   runtime.remote.provideNamespaces({ desktopFiles: { open }, session: { events } })
@@ -481,13 +481,13 @@ describe('Chat inject API', () => {
       const viewer = await b.runtime.mount({ apply(ctx) { ctx.provide('documentPreviews', {} as never) } })
       await vi.waitFor(() => { expect(row.hooks.compactionPreview.getSnapshot()).toBe(true) })
       await row.openCompaction(42, signal)
-      expect(b.events).toHaveBeenLastCalledWith({ address: { kind: 'session', sessionId: ROOT }, throughSeq: 42, maxMessages: 1 }, expect.any(AbortSignal))
+      expect(b.events).toHaveBeenLastCalledWith({ address: { kind: 'session', sessionId: ROOT }, throughSeq: 43, maxMessages: 2 }, expect.any(AbortSignal))
       expect(b.sidebarRight.openContent).toHaveBeenCalledWith('compaction-summary',
         { summaryMarkdown: '# Summary' }, { key: JSON.stringify([ROOT, 42]) })
       const child = { parentSessionId: 'parent/1' as SessionId, childSessionId: ROOT, mode: 'continuable' as const }
       vi.spyOn(b.runtime.ctx.sessions, 'subagentAddress').mockReturnValue(child)
       await row.openCompaction(42, signal)
-      expect(b.events).toHaveBeenLastCalledWith({ address: { kind: 'subagent', ...child }, throughSeq: 42, maxMessages: 1 }, expect.any(AbortSignal))
+      expect(b.events).toHaveBeenLastCalledWith({ address: { kind: 'subagent', ...child }, throughSeq: 43, maxMessages: 2 }, expect.any(AbortSignal))
       expect(b.sidebarRight.openContent.mock.calls[0]![2]?.key).not.toBe(b.sidebarRight.openContent.mock.calls[1]![2]?.key)
       b.events.mockImplementationOnce(async (_query, active) => {
         await viewer.dispose()
@@ -497,6 +497,27 @@ describe('Chat inject API', () => {
       expect(await row.openCompaction(42, signal)).toBeNull()
       expect(row.hooks.compactionPreview.getSnapshot()).toBe(false)
       expect(b.sidebarRight.openContent).toHaveBeenCalledTimes(2)
+    } finally { await b.runtime.dispose() }
+  })
+
+  it('shows only the matching checkpoint as literal text, including all retained instructions', async () => {
+    const b = await bench()
+    try {
+      const row = b.compactionRow('compaction')
+      await b.runtime.mount({ apply(ctx) { ctx.provide('documentPreviews', {} as never) } })
+      await vi.waitFor(() => { expect(row.hooks.compactionPreview.getSnapshot()).toBe(true) })
+      for (const compactionId of ['right', 'other']) {
+        b.events.mockResolvedValueOnce({ ok: true, value: { cursor: 43, hasMore: false, records: [
+          { type: 'event', event: { seq: 42, time: 0, type: 'compaction/summary',
+            data: { compactionId: 'right', summary: [{ type: 'text', text: 'summary' }] } } },
+          { type: 'event', event: { seq: 43, time: 0, type: 'user/message',
+            data: { source: { kind: 'compact-checkpoint', compactionId },
+              content: [{ type: 'text', text: 'summary' }, { type: 'text', text: '# Retained instruction' }] } } },
+        ] } })
+        await row.openCompaction(42, new AbortController().signal)
+        const summaryMarkdown = compactionId === 'right' ? '    summary\n    # Retained instruction' : 'summary'
+        expect(b.sidebarRight.openContent).toHaveBeenLastCalledWith('compaction-summary', { summaryMarkdown }, expect.anything())
+      }
     } finally { await b.runtime.dispose() }
   })
 

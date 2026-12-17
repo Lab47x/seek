@@ -1016,7 +1016,9 @@ export interface Config {
 export interface BasicCompactionConfig extends CompactionPolicyConfig {
   /** Exact provider/model overrides; duplicate targets fail plugin load. */
   modelPolicies?: ModelCompactPolicyConfig[]
-  /** Enable automatic step-boundary pressure and overflow-recovery listeners. Defaults to `true`. */
+  /** Fraction of the summary window reserved for estimation error. Defaults to 0.01. */
+  summaryMarginRatio?: number
+  /** Enable automatic pressure and overflow recovery. Capacity checks always run. */
   auto?: boolean
 }
 
@@ -1024,7 +1026,7 @@ export interface BasicCompactionConfig extends CompactionPolicyConfig {
 export interface CompactionPolicyConfig {
   /** Window fraction for pressure; capped at context window minus reserved output and `headroomTokens`. Defaults to `0.8`. */
   thresholdRatio?: number
-  /** Additional pressure headroom beyond the routed output reservation. Non-negative integer; defaults to `65536`. */
+  /** Extra tokens reserved after output. Defaults to one quarter of the remaining window, capped at 65,536. */
   headroomTokens?: number
   /** Recent context retained as a fraction of context window minus reserved output tokens. Defaults to `0.16`. */
   retainRatio?: number
@@ -3370,7 +3372,7 @@ export interface ReplayModelConfig {
   name?: string
   /** Optional selector description. */
   description?: string
-  /** Optional positive integer context capacity published by the replay adapter. */
+  /** Published context capacity. Omitted capacities use the replay window for admission only. */
   contextWindow?: number
   /** Optional declared input modalities, so a scenario can exercise capability gates (e.g. image-capable `read_image`). */
   inputModalities?: readonly ModelModality[]
@@ -4845,6 +4847,8 @@ export interface Config {
 export interface Config {
   /** Maximum estimated tokens in a retained result, including image descriptors and omission notices. Omitted disables retention. */
   maxInlineTokens?: number
+  /** Shared root batch cap, divided evenly before dispatch. Defaults to maxInlineTokens. */
+  maxBatchTokens?: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-spill-policy -->

@@ -62,7 +62,7 @@ The sweep resolves filesystem identities, never follows or deletes symlinks, and
 
 ### Failures and recovery
 
-A real storage failure — permissions, no space left, an unwritable root — rejects the `saveText` call; the caller decides how to degrade. The shipped policy treats the rejection as best-effort and keeps the original inline result.
+The local store supports `checkReference`. It checks the final path, byte count and retrieval hint before creating a file. A rejected reference leaves no file. A failed write or close triggers removal of the partial file. The policy reports unavailable storage and bounds the model-facing preview.
 
 -----
 

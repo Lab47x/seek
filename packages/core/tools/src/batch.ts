@@ -93,7 +93,7 @@ export async function executeToolBatch(input: ToolBatchInput, pipeline: ToolExec
       next += outcome.consumed
       concluded ||= outcome.concluded
       if (outcome.aborted) {
-        for (const call of planned.slice(next)) settlement.skip(call.block)
+        for (const call of planned.slice(next)) await settlement.skip(call, pipeline)
         return settlement.result(concluded)
       }
     }
@@ -238,7 +238,7 @@ async function runGroup(
   if (aborted) {
     // Started calls and accepted context settle first; every remaining model
     // call then receives an ordered synthetic result before the turn aborts.
-    for (const call of group.slice(started)) settlement.skip(call.block)
+    for (const call of group.slice(started)) await settlement.skip(call, pipeline)
     return { consumed: group.length, aborted: true, concluded }
   }
   /* v8 ignore next -- unreachable: a non-aborted group commits every started call */
@@ -281,15 +281,17 @@ class BatchSettlement {
     this.contexts.push(...result.additionalContexts ?? [])
   }
 
-  skip(block: ToolCallBlock): void {
-    this.commit(block, {
+  async skip({ block, exec }: PlannedCall, pipeline: ToolExecutionPipeline): Promise<void> {
+    const seq = this.start(block)
+    const result = await pipeline.retainResult(exec, {
       content: [{ type: 'text', text: 'Error: tool call aborted before dispatch' }],
       isError: true,
       error: {
         message: 'tool call aborted before dispatch',
         info: { name: 'AbortError', code: TOOL_ABORTED_BEFORE_DISPATCH },
       },
-    }, this.start(block))
+    })
+    this.commit(block, result, seq)
   }
 
   result(concluded = this.results.some(({ result }) => result.concludesTurn === true)): ToolBatchResult {

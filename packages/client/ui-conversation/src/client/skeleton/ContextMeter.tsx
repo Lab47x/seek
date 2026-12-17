@@ -56,6 +56,9 @@ export interface ContextMeterProps {
 
 export function ContextMeter({ useProjection, t, Portal }: ContextMeterProps) {
   const pressure = useProjection('contextPressure')
+  const capacity = useProjection('contextCapacity')
+  const limits = capacity?.limits
+  const reduction = capacity?.reduction
   const breakdown = useProjection('contextBreakdown')
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLSpanElement | null>(null)
@@ -160,6 +163,30 @@ export function ContextMeter({ useProjection, t, Portal }: ContextMeterProps) {
                   <dd>{`~${formatTokens(breakdown[row.key], t)}`}</dd>
                 </div>
               ))}
+              <div className={css.row}>
+                <dt>{t('context.unused')}</dt>
+                <dd>{`~${formatTokens(Math.max(0, context.contextWindow - context.usedTokens), t)}`}</dd>
+              </div>
+              {limits && <>
+                <div className={css.row}>
+                  <dt>{t('context.outputReserve')}</dt><dd>{limits.output === null ? '—' : formatTokens(limits.output, t)}</dd>
+                </div>
+                <div className={css.row}>
+                  <dt>{t('context.headroom')}</dt><dd>{formatTokens(limits.headroom, t)}</dd>
+                </div>
+                <div className={css.row}>
+                  <dt>{t('context.available')}</dt>
+                  <dd>{`~${formatTokens(Math.max(0, limits.inputCeiling - context.usedTokens), t)}`}</dd>
+                </div>
+              </>}
+              {reduction && <>
+                <div className={css.row}>
+                  <dt>{t('context.shadowed')}</dt><dd>{`~${formatTokens(reduction.original, t)}`}</dd>
+                </div>
+                <div className={css.row}>
+                  <dt>{t('context.reduction')}</dt><dd>{`~${formatTokens(reduction.net, t)}`}</dd>
+                </div>
+              </>}
             </dl>
           )}
         </div>

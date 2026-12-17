@@ -4,7 +4,9 @@
  * @module @deepseek-ai/dsh-compaction-basic/config
  */
 
-import type { LlmCallConfig } from '@deepseek-ai/dsh-llm'
+import type { Context } from '@deepseek-ai/cordis'
+import { HarnessError, LlmError } from '@deepseek-ai/dsh-llm'
+import type { LlmCallConfig, LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
   BasicCompactionConfig,
@@ -40,6 +42,7 @@ const BASIC_COMPACT_CONFIG_KEYS: ReadonlySet<string> = new Set([
   ...POLICY_CONFIG_KEYS,
   'modelPolicies',
   'auto',
+  'summaryMarginRatio',
 ])
 
 /** Complete exact-target override key set. */
@@ -49,14 +52,14 @@ const MODEL_POLICY_KEYS: ReadonlySet<string> = new Set([
   ...POLICY_CONFIG_KEYS,
 ])
 
-/** Target-specific pressure configuration failure eligible for warning suppression. */
-export class TargetPressureConfigError extends Error {
+/** Capacity or pressure settings that block a request on one model route. */
+export class TargetPressureConfigError extends HarnessError {
   /**
-   * @param targetKey - exact provider/model route used as the warning key.
+   * @param targetKey - exact provider/model route affected.
    * @param message - actionable configuration failure detail.
    */
   constructor(readonly targetKey: string, message: string) {
-    super(message)
+    super(message, 'CONTEXT_CAPACITY_INVALID')
   }
 }
 
@@ -72,6 +75,10 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     throw new Error('BasicCompactionConfig: auto must be a boolean')
   }
 
+  const summaryMarginRatio = config.summaryMarginRatio ?? 0.01
+  if (!Number.isFinite(summaryMarginRatio) || summaryMarginRatio <= 0 || summaryMarginRatio >= 1) {
+    throw new HarnessError('summaryMarginRatio must be between zero and one, exclusive.', 'CONTEXT_CAPACITY_INVALID')
+  }
   const headroomTokens = config.headroomTokens ?? 65_536
   const maxTokens = config.maxTokens ?? headroomTokens
   assertPositiveInteger('BasicCompactionConfig.maxTokens (explicit or from headroomTokens)', maxTokens)
@@ -80,13 +87,9 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
   validateRatioRetention(thresholdRatio, retention, 'BasicCompactionConfig')
   const modelPolicies = resolveModelPolicies(config.modelPolicies)
   for (const [index, policy] of modelPolicies.entries()) {
-    if (policy.maxTokens === undefined && config.maxTokens === undefined
-      && policy.headroomTokens !== undefined) {
-      policy.maxTokens = policy.headroomTokens
-    }
     assertPositiveInteger(
       `BasicCompactionConfig: modelPolicies[${index}].maxTokens (explicit or from headroomTokens)`,
-      policy.maxTokens ?? maxTokens,
+      policy.maxTokens ?? config.maxTokens ?? policy.headroomTokens ?? maxTokens,
     )
     validateRatioRetention(
       policy.thresholdRatio ?? thresholdRatio,
@@ -98,6 +101,9 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
   return deepFreeze({
     thresholdRatio,
     headroomTokens,
+    ...config.headroomTokens === undefined ? { adaptiveHeadroom: true as const } : {},
+    ...config.maxTokens !== undefined ? { explicitSummaryCap: true as const } : {},
+    ...config.maxTokens === undefined && config.headroomTokens === undefined ? { adaptiveSummary: true as const } : {},
     ...retention,
     summarizationProvider: config.summarizationProvider ?? '',
     summarizationModel: config.summarizationModel ?? '',
@@ -106,6 +112,7 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     maxOverflowRetries: config.maxOverflowRetries ?? 1,
     modelPolicies,
     auto: config.auto ?? true,
+    summaryMarginRatio,
   })
 }
 
@@ -129,10 +136,14 @@ export function resolveTargetPolicy(
     target: { provider: target.provider, model: target.model },
     thresholdRatio: override?.thresholdRatio ?? config.thresholdRatio,
     headroomTokens: override?.headroomTokens ?? config.headroomTokens,
+    ...override?.headroomTokens === undefined && config.adaptiveHeadroom ? { adaptiveHeadroom: true as const } : {},
+    ...override?.maxTokens !== undefined || config.explicitSummaryCap ? { explicitSummaryCap: true as const } : {},
+    ...override?.maxTokens === undefined && override?.headroomTokens === undefined && config.adaptiveSummary
+      ? { adaptiveSummary: true as const } : {},
     ...resolveRetention(override ?? {}, inheritedRetention),
     summarizationProvider: override?.summarizationProvider ?? config.summarizationProvider,
     summarizationModel: override?.summarizationModel ?? config.summarizationModel,
-    maxTokens: override?.maxTokens ?? config.maxTokens,
+    maxTokens: override?.maxTokens ?? (config.explicitSummaryCap ? config.maxTokens : override?.headroomTokens ?? config.maxTokens),
     compactionRetries: override?.compactionRetries ?? config.compactionRetries,
     maxOverflowRetries: override?.maxOverflowRetries ?? config.maxOverflowRetries,
   })
@@ -178,12 +189,15 @@ export function resolveCompactSpec(
       + "the adapter model's contextWindow above the effective request maxTokens",
     )
   }
-  const pressureBudgetTokens = messageBudgetTokens - policy.headroomTokens
+  const headroom = policy.adaptiveHeadroom
+    ? Math.min(policy.headroomTokens, Math.floor(messageBudgetTokens / 4))
+    : policy.headroomTokens
+  const pressureBudgetTokens = messageBudgetTokens - headroom
   if (pressureBudgetTokens <= 0) {
     throw new TargetPressureConfigError(
       targetKey,
       `compaction-basic: ${targetKey} reserves ${reservedCompletionTokens} completion tokens `
-      + `and ${policy.headroomTokens} headroom tokens of its ${contextWindow}-token context `
+      + `and ${headroom} headroom tokens of its ${contextWindow}-token context `
       + 'window, leaving no pressure budget; reduce the effective request maxTokens or '
       + 'compaction headroomTokens, or configure a larger adapter model contextWindow',
     )
@@ -206,14 +220,55 @@ export function resolveCompactSpec(
     target: { ...policy.target },
     contextWindow,
     thresholdRatio: policy.thresholdRatio,
+    inputCeiling: pressureBudgetTokens,
     thresholdTokens,
     retainTokens,
     summarizationProvider: policy.summarizationProvider,
     summarizationModel: policy.summarizationModel,
-    maxTokens: policy.maxTokens,
+    maxTokens: policy.adaptiveSummary ? Math.max(1, headroom) : policy.maxTokens,
     compactionRetries: policy.compactionRetries,
     maxOverflowRetries: policy.maxOverflowRetries,
   })
+}
+
+/**
+ * Resolve admission capacity without changing the request metadata logged by the adapter.
+ * @param ctx - context hosting the routed provider.
+ * @param info - adapter metadata for this exact request.
+ * @returns the original metadata unless the provider supplies a separate admission limit.
+ */
+export function compactionModel(ctx: Context, info: LlmResolvedModelInfo): LlmResolvedModelInfo {
+  if (info.context !== undefined) return info
+  const contextWindow = ctx.bail('compaction/context-window', info.provider, info.id)
+  if (contextWindow === undefined) return info
+  if (!Number.isSafeInteger(contextWindow) || contextWindow <= 0) {
+    throw new LlmError('The context window must be a positive integer.', 'INVALID_MODEL_CONTEXT')
+  }
+  return { ...info, context: { contextWindow } }
+}
+
+/**
+ * Resolve output space for a one-shot summary on its own destination.
+ * @param info - resolved destination metadata.
+ * @param input - projected request tokens including the final instruction.
+ * @param ratio - positive fraction reserved against underestimation.
+ * @param cap - requested upper bound, absent for an uncapped adapter.
+ * @returns feasible generation cap or undefined for provider-controlled output.
+ */
+export function summaryLimit(
+  info: LlmResolvedModelInfo, input: number, ratio: number, cap: number | undefined,
+): number | undefined {
+  const window = info.context?.contextWindow
+  if (window === undefined) {
+    throw new LlmError('The summary model needs contextWindow. Configure it or choose another model.', 'CONTEXT_WINDOW_EXCEEDED')
+  }
+  const remaining = window - Math.ceil(window * ratio) - input
+  const reserve = info.defaultMaxTokens ?? Math.max(1, Math.floor(window / 4))
+  if (remaining < 1 || (cap === undefined && remaining < reserve)) {
+    throw new LlmError('The selected history cannot fit the summary model. Choose a larger model or narrow the task.', 'CONTEXT_WINDOW_EXCEEDED')
+  }
+  if (cap === undefined) return undefined
+  return Math.min(cap, remaining, info.defaultMaxTokens ?? cap)
 }
 
 /** Choose an explicit retention form or inherit the already-resolved fallback. */

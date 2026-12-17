@@ -60,6 +60,19 @@ function request(overrides: Partial<SaveTextSpill> = {}): SaveTextSpill {
   }
 }
 
+it('checks the actual reference before creating a rejected file', async () => {
+  const ctx = new Context()
+  await ctx.plugin(LocalSpillStore, { root, cleanupPeriodDays: 0 })
+  let candidate = ''
+  await expect(ctx.spillStore.saveText(request({ checkReference(ref) {
+    candidate = ref.locator
+    throw new RangeError('notice is too large')
+  } }))).rejects.toThrow(/notice is too large/)
+  expect(candidate).toContain('web_fetch.txt')
+  expect(existsSync(candidate)).toBe(false)
+  await ctx.fiber.dispose()
+})
+
 describe('encodeSegment', () => {
   it('keeps the safe set literal', () => {
     expect(encodeSegment('web_fetch.txt')).toBe('web_fetch.txt')

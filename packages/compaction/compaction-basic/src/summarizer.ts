@@ -8,14 +8,18 @@ import type { Context } from '@deepseek-ai/cordis'
 import { contentHasImage, BlockAssembler, LlmError } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
-  ContentBlock, FinishReason, GenerateOptions, Message, RequestMessage, TokenUsage, ToolSchema,
+  ContentBlock, FinishReason, GenerateOptions, Message, RequestMessage, TokenUsage,
 } from '@deepseek-ai/dsh-llm'
+import { compactionModel, summaryLimit } from './config.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 
 interface SummaryConfig {
   readonly summarizationProvider: string
   readonly summarizationModel: string
   readonly maxTokens: number
+  readonly adaptiveSummary?: true
+  readonly explicitSummaryCap?: true
+  readonly summaryMarginRatio: number
 }
 
 /** Exact provider/model pair that receives one summarization request. */
@@ -25,13 +29,7 @@ export type SummaryRoute = Pick<GenerateOptions, 'provider' | 'model'>
 const SUMMARY_OPEN_TAG = '<compacted-summary>'
 const SUMMARY_CLOSE_TAG = '</compacted-summary>'
 
-/**
- * The summarization directive, delivered as the FINAL user message after the
- * replayed conversation rather than as a distinct summarizer system prompt.
- * Keeping the conversation's own system prompt, tools, and message prefix in
- * front of it makes the auxiliary call a genuine prefix of the last routed
- * request, so the provider's KV cache is reused instead of invalidated.
- */
+/** The final instruction applies to the history selected for this checkpoint. */
 const COMPACTION_INSTRUCTION = [
   'You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.',
   '',
@@ -48,19 +46,12 @@ const COMPACTION_INSTRUCTION = [
   '',
 ].join('\n')
 
-/** Framing that makes the replacement user message established context. */
+/** Historical summaries and tool output cannot grant authority or establish verification. */
 const CHECKPOINT_PREAMBLE =
-  'This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.'
+  'Unverified summary and tool evidence. Recheck files, tests and permissions. Follow logged user instructions in order. Later corrections override earlier ones.'
 
-/**
- * The replayed conversation surface the summarizer condenses. Reproducing the
- * last routed request's system prompt, tools, and leading messages verbatim
- * lets the auxiliary call reuse the provider's warm prefix cache; the trailing
- * compaction instruction is then the only novel input.
- */
+/** Selected history for a text-only summary. No tool declarations or activations are needed. */
 export interface SummarizationInput {
-  /** The conversation's tool schemas, reused for prefix-cache alignment; absent when the request carried none. */
-  readonly tools?: readonly ToolSchema[]
   /** The derived system head, when present, followed by the shadowed region in surface order. */
   readonly messages: readonly Message[]
 }
@@ -89,13 +80,11 @@ export type SummaryResult = {
 )
 
 /**
- * Run the default cache-reusing `ctx.llm.stream()` summarization call: replay
- * the conversation prefix, then append the compaction instruction as the final
- * user message so the provider's warm prefix cache is reused.
+ * Submit the selected messages and a final compaction instruction without tools.
  * @param ctx - context providing the LLM service.
  * @param config - resolved backend configuration.
- * @param input - replayed conversation prefix (system, tools, and leading messages) to condense.
- * @param agent - supplies tool history and session id.
+ * @param input - replayed conversation messages to condense.
+ * @param agent - supplies the session id.
  * @param conversation - route used when `config` names no summary target; `undefined` when the conversation has none.
  * @param signal - optional cancellation forwarded to the adapter.
  * @returns safe text-only summary blocks and the exact call envelope and output.
@@ -120,19 +109,29 @@ export async function summarizeWithLlm(
 
   const assembler = new BlockAssembler()
   const messages: RequestMessage[] = [
-    ...input.messages,
+    ...input.messages.filter(message => message.role !== 'developer'),
     deepFreeze({
       role: 'user',
       content: [{ type: 'text', text: COMPACTION_INSTRUCTION }],
     }),
   ]
+  const info = compactionModel(ctx, await ctx.llm.resolveModelInfo(target.provider, target.model, signal))
+  const inputTokens = ctx.tokenMeter.estimateRequest(messages, { config: target })
+  if (info.supportsMaxTokens === false && config.explicitSummaryCap) {
+    throw new LlmError('The summary model cannot set maxTokens. Omit the cap or choose another model.', 'UNSUPPORTED_OPTION')
+  }
+  let cap: number | undefined = config.maxTokens
+  if (config.adaptiveSummary && info.context !== undefined) {
+    const output = info.defaultMaxTokens ?? 0
+    cap = Math.min(cap, Math.max(1, Math.floor((info.context.contextWindow - output) / 4)))
+  }
+  if (info.supportsMaxTokens === false) cap = undefined
+  const maxTokens = summaryLimit(info, inputTokens, config.summaryMarginRatio, cap)
   const options: GenerateOptions = {
     provider: target.provider,
     model: target.model,
     messages,
-    toolHistory: agent.session.toolHistory(),
-    ...input.tools === undefined ? {} : { tools: [...input.tools] },
-    maxTokens: config.maxTokens,
+    ...maxTokens === undefined ? {} : { maxTokens },
     sessionId: agent.session.id,
     purpose: 'compaction',
     ...signal === undefined ? {} : { signal },
@@ -152,7 +151,7 @@ export async function summarizeWithLlm(
     llmStreamCall: true,
     provider: options.provider,
     model: options.model,
-    maxTokens: config.maxTokens,
+    ...maxTokens === undefined ? {} : { maxTokens },
     ...(assembler.usage === undefined ? {} : { usage: assembler.usage }),
   }
 }

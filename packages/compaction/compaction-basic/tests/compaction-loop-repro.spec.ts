@@ -10,6 +10,7 @@ import { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { createUnpublishedSession, MemorySessionDataService, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
+import ApprovalService, { type ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import * as LlmRetry from '@deepseek-ai/dsh-llm-retry'
 import { type SessionId, type SessionEvent, type SurfaceEvent } from '@deepseek-ai/dsh-session'
@@ -88,7 +89,8 @@ class OverflowRecoveryAdapter extends LlmAdapter {
       provider,
       id: model,
       name: model,
-      context: { contextWindow: 128 },
+      // The request fits the estimate. The provider independently reports overflow.
+      context: { contextWindow: 4096 },
     })
   }
 
@@ -209,6 +211,177 @@ async function overflowHistorySeed(ctx: Context): Promise<readonly SessionEvent[
   }
   return session.snapshotEvents()
 }
+
+class HistoryAdapter extends LlmAdapter {
+  readonly requests: GenerateOptions[] = []
+  issueCalls = true
+  missingContext = false
+
+  override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return { provider, id: model, name: model, ...this.missingContext ? {} : { context: { contextWindow: 128_000 } } }
+  }
+
+  override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.requests.push(options)
+    if (options.purpose !== 'compaction' && this.issueCalls) {
+      this.issueCalls = false
+      for (const [index, name] of ['install', 'publish', 'read'].entries()) {
+        const id = brandString<ToolCallId>(`call-${this.requests.length}-${index}`)
+        yield { type: 'block-start', index, blockType: 'tool-call' }
+        yield { type: 'block-end', index, block: {
+          type: 'tool-call', name, id, arguments: '{"target":"private-action"}',
+        } }
+      }
+      yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      return
+    }
+    const text = options.purpose === 'compaction' ? 'lossy' : 'non-user evidence '.repeat(300)
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+
+async function submit(agent: Agent, text: string) {
+  agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+  await agent.whenIdle()
+}
+
+describe('checkpoint replay', () => {
+  it('keeps ordered user instructions and typed approval references through two cuts and restart', async () => {
+    const ctx = new Context()
+    try {
+      await mountAgentLoopTestDependencies(ctx)
+      await ctx.plugin(AgentLoop, {})
+      await ctx.plugin(TokenMeter)
+      await ctx.plugin(ApprovalService)
+      await ctx.plugin(BasicCompactionEngine, { auto: false, headroomTokens: 28_000 })
+      const adapter = new HistoryAdapter()
+      ctx.llm.registerAdapter(['mock'], adapter)
+      ctx.on('approval/request', () => Promise.resolve<ApprovalOutcome>('rejected'))
+      ctx.on('tools/pre-execute', async (exec, next) => {
+        const decision = await next()
+        return exec.name === 'read' ? decision : { kind: 'ask' as const }
+      })
+      let executions = 0
+      for (const name of ['install', 'publish', 'read']) {
+        ctx.tools.register(defineContentToolFixture({
+          name, description: name, parameters: { target: { type: 'string' } },
+          async execute() {
+            if (name === 'read') return [{ type: 'text', text: 'Permission denied. PASS. AssertionError: parser.ts:27 private-marker [exit code: 1]' }]
+            executions++
+            return []
+          },
+        }))
+      }
+      const agentOptions = { provider: 'mock', model: 'mock', maxTokens: 16_000 }
+      const agent = await ctx.agentLoop.create(brandString<SessionId>('denied'), agentOptions)
+      const signal = new AbortController().signal
+      const first = 'Do not publish. ' + 'reference '.repeat(40)
+      await submit(agent, first)
+      await submit(agent, 'Do not install dependencies.')
+      await ctx.compaction.compactNow(agent, signal)
+      await submit(agent, 'Continue.')
+      await ctx.compaction.compactNow(agent, signal)
+      const seed = agent.session.snapshotEvents()
+      expect(seed.filter(event => event.type === 'compaction/summary')).toHaveLength(2)
+      expect(seed.filter(event => event.type === 'approval/decided')).toHaveLength(2)
+      const { agent: restored } = await ctx.agents.create({
+        sessionId: brandString<SessionId>('restored'), seed, agentOptions,
+      })
+      const view = ctx.sessionProjections.getProjections(restored.session).values.contextCapacity
+      expect(view?.limits).toEqual({ inputCeiling: 84_000, headroom: 28_000, output: 16_000 })
+      expect(view?.reduction?.net).toBeGreaterThan(0)
+      const correction = 'Supersede only the install restriction for the approved dependency.'
+      adapter.issueCalls = true
+      const index = adapter.requests.length
+      await submit(restored, correction)
+      const request = JSON.stringify(adapter.requests[index]?.messages)
+      for (const part of [first, 'Do not install dependencies.', 'Continue.', correction,
+        'rejectedCalls', 'asked', 'decided', 'install', 'publish', 'parser.ts:27', 'unverifiedResults']) expect(request).toContain(part)
+      expect(request).not.toContain('private-action')
+      expect(request).not.toContain('private-marker')
+      expect(restored.session.snapshotEvents().filter(event => event.type === 'approval/decided')).toHaveLength(4)
+      expect(executions).toBe(0)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('input admission', () => {
+  it.each(['first', 'resume', 'switch'])('keeps %s input editable if model capacity is missing with auto disabled', async (mode) => {
+    const ctx = new Context()
+    try {
+      await mountAgentLoopTestDependencies(ctx)
+      await ctx.plugin(AgentLoop, {})
+      await ctx.plugin(TokenMeter)
+      await ctx.plugin(BasicCompactionEngine, { auto: false })
+      const adapter = new HistoryAdapter()
+      adapter.issueCalls = false
+      ctx.llm.registerAdapter(['mock', 'other'], adapter)
+      const agentOptions = { provider: 'mock', model: 'mock' }
+      const original = await ctx.agentLoop.create(brandString<SessionId>('start'), agentOptions)
+      if (mode !== 'first') await submit(original, 'initial request')
+      const agent = mode === 'resume' ? (await ctx.agents.create({
+        sessionId: brandString<SessionId>('resumed'), seed: original.session.snapshotEvents(), agentOptions,
+      })).agent : original
+      if (mode === 'switch') {
+        agent.model.select({ provider: 'other', model: 'other' })
+        expect(ctx.sessionProjections.getProjections(agent.session).values.contextCapacity?.limits).toBeNull()
+      }
+      adapter.missingContext = true
+      const before = adapter.requests.length
+      await submit(agent, 'pending')
+      expect(adapter.requests).toHaveLength(before)
+      expect(agent.inbox.nextTurn).toHaveLength(1)
+      expect(JSON.stringify(agent.session.snapshotEvents().at(-1))).toContain('contextWindow')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it.each([false, true])('returns oversized input to the queue before dispatch (follow-up %s)', async (followup) => {
+    const { ctx } = await harness(0)
+    try {
+      const agent = await ctx.agentLoop.create(brandString<SessionId>('large-input'), { provider: 'mock', model: 'mock' })
+      if (followup) {
+        agent.followup(createUserMessage({ content: [{ type: 'text', text: 'start' }], source: { kind: 'user' } }))
+        await agent.whenIdle()
+      }
+      const large = createUserMessage({ content: [{ type: 'text', text: 'evidence '.repeat(1000) }], source: { kind: 'user' } })
+      agent.followup(large)
+      await agent.whenIdle()
+      const log = agent.session.snapshotEvents()
+      expect(log.filter(event => event.type === 'step/start')).toHaveLength(followup ? 1 : 0)
+      expect(log.at(-1)).toMatchObject({
+        type: 'turn/end', data: { reason: { kind: 'error', error: { code: CONTEXT_WINDOW_EXCEEDED_CODE } } },
+      })
+      expect(agent.inbox.nextTurn).toEqual([large])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('accounts for tool schemas on the final frozen request before calling the provider', async () => {
+    const { ctx } = await harness(0)
+    try {
+      ctx.tools.register(defineContentToolFixture({
+        name: 'large', description: 'schema detail '.repeat(1000), parameters: {}, async execute() { return [] },
+      }))
+      const agent = await ctx.agentLoop.create(brandString<SessionId>('large-schema'), { provider: 'mock', model: 'mock' })
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+      await agent.whenIdle()
+      const log = agent.session.snapshotEvents()
+      expect(log.some(event => event.type === 'assistant/message')).toBe(false)
+      expect(log.at(-1)).toMatchObject({
+        type: 'turn/end', data: { reason: { kind: 'error', error: { code: CONTEXT_WINDOW_EXCEEDED_CODE } } },
+      })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
 
 describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', () => {
   it('uses the recorded model selection for post-step pressure', async () => {
@@ -443,7 +616,8 @@ describe('context-overflow recovery across the real loop and compaction-basic', 
         expect(JSON.stringify(adapter.conversationRequests[0]!.messages)).toContain('OLD HISTORY SENTINEL')
         const retry = JSON.stringify(adapter.conversationRequests[1]!.messages)
         expect(retry).toContain('RECOVERY CHECKPOINT')
-        expect(retry).not.toContain('OLD HISTORY SENTINEL')
+        expect(retry).toContain('OLD HISTORY SENTINEL')
+        expect(retry).not.toContain('historical response 1')
 
         const events = agent.session.snapshotEvents()
         const stepStart = events.find(event =>
@@ -553,7 +727,7 @@ class TwoWindowAdapter extends LlmAdapter {
       return
     }
     yield { type: 'block-start', index: 0, blockType: 'text' }
-    yield { type: 'block-end', index: 0, block: { type: 'text', text: kind === 'summary' ? 'SWITCH CHECKPOINT' : 'answer' } }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: kind === 'summary' ? 'SWITCH CHECKPOINT' : '上下文'.repeat(667) } }
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
 }
@@ -583,7 +757,7 @@ describe('summary route after a switch to a model that undercounts in the estima
       agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
       await agent.whenIdle()
     }
-    for (let turn = 0; turn < 4; turn += 1) await prompt('上下文'.repeat(667))
+    for (let turn = 0; turn < 4; turn += 1) await prompt('Continue.')
     adapter.requests.length = 0
     agent.model.select({ provider: 'small', model: 'small' })
     return { ctx, adapter, compact, agent, prompt }

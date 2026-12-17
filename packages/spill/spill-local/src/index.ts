@@ -147,18 +147,22 @@ export class LocalSpillStore extends SpillStore {
     return tmpdir()
   }
 
+  override readonly supportsReferenceCheck = true
+
   async saveText(input: SaveTextSpill): Promise<SpillRef> {
+    const reference = (path: string): SpillRef => ({
+      locator: brandString<SpillLocator>(path),
+      bytes: Buffer.byteLength(input.content, 'utf8'),
+      retrievalHint: 'Use read with offset/limit, or grep this path to search within it.',
+    })
     const saved = await saveTextFile({
       root: this.root,
       sessionId: input.owner.sessionId,
       suggestedName: input.suggestedName,
       content: input.content,
+      checkPath: path => input.checkReference?.(reference(path)),
     })
-    return {
-      locator: brandString<SpillLocator>(saved.path),
-      bytes: saved.bytes,
-      retrievalHint: 'Use read with offset/limit, or grep this path to search within it.',
-    }
+    return reference(saved.path)
   }
 }
 

@@ -62,6 +62,7 @@ describe('ContextMeter', () => {
     expect(view.container.contains(panel)).toBe(false)
     expect(document.body.contains(panel)).toBe(true)
     expect(panel.textContent).toContain('~32K / 128K')
+    expect(panel.textContent).toContain('~96K')
     expect(panel.textContent).toContain('25%')
     expect(panel.textContent).toContain('上下文已用')
     expect(panel.textContent).toContain('系统提示词~120')
@@ -72,6 +73,25 @@ describe('ContextMeter', () => {
     // Clicking the trigger again toggles the panel shut.
     fireEvent.click(trigger)
     expect(view.queryByRole('dialog')).toBeNull()
+  })
+
+  it('separates raw space from input remaining after output, headroom and the last replacement', () => {
+    const view = meter({
+      contextPressure: { pressureTokens: 32_000, contextWindow: 128_000 },
+      contextBreakdown: BREAKDOWN,
+      contextCapacity: {
+        limits: { inputCeiling: 84_000, output: 16_000, headroom: 28_000 },
+        reduction: { original: 12_000, net: 8_000 },
+      },
+    }, tEn)
+    fireEvent.click(view.getByRole('button'))
+    const text = view.getByRole('dialog').textContent
+    expect(text).toContain('Unused window~96K')
+    expect(text).toContain('Output reserve16K')
+    expect(text).toContain('Headroom28K')
+    expect(text).toContain('Remaining input~52K')
+    expect(text).toContain('Last context replaced~12K')
+    expect(text).toContain('Net reduction~8K')
   })
 
   it('renders its reading tooltip outside the composer subtree', () => {

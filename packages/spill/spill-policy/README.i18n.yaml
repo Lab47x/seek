@@ -9,29 +9,29 @@
   en: e3d75c128bb2f4b9
   zh: 15daa9f8f3efaabd
 /deepseek-ai-dsh-spill-policy/summary:
-  en: 225c013f0f230c37
-  zh: 30634801496c205f
+  en: 6ad90b396d2b9c8d
+  zh: 368c284da3c77a76
 /deepseek-ai-dsh-spill-policy/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
 /deepseek-ai-dsh-spill-policy/use-this-package:
-  en: 52e3b36ee5b98e7f
-  zh: 98380821aa7cde9d
+  en: cf3da00020cf23bd
+  zh: d75b5a6df5ba0c2a
 /deepseek-ai-dsh-spill-policy/use-this-package/minimal-configuration:
-  en: a5d85ae7f7962b9e
-  zh: 73c44a9413c3c8cf
+  en: 5824207ef84ae543
+  zh: e66c525f5af2962a
 /deepseek-ai-dsh-spill-policy/use-this-package/what-the-model-sees:
-  en: 7cb5bba705975712
-  zh: 26adbdee1252d2bb
+  en: ea84ad02b01bd332
+  zh: c94478a0ab6cd1de
 /deepseek-ai-dsh-spill-policy/use-this-package/which-results-are-affected:
-  en: c419117e6b5f84f8
-  zh: 1a43afb623346603
+  en: ae1f1518daba6502
+  zh: 049761827974a237
 /deepseek-ai-dsh-spill-policy/use-this-package/best-effort-failure-behavior:
-  en: b4d94d99a8a9e52f
-  zh: d5cec6295cbf5ef6
+  en: 88120013da78a8db
+  zh: fbb5078b20b7db4a
 /deepseek-ai-dsh-spill-policy/use-this-package/the-durable-log-copy:
-  en: b72e6e88ada5a957
-  zh: 5c6167651618738a
+  en: 53c919c2359337a5
+  zh: bd62c73071ab4881
 /deepseek-ai-dsh-spill-policy/understand-the-implementation:
   en: bb7cedc768113c0e
   zh: ca05828dfe63b233
@@ -39,8 +39,8 @@
   en: a8e0d6d0651401c0
   zh: 0e159fc19caf9300
 /deepseek-ai-dsh-spill-policy/understand-the-implementation/the-two-arms:
-  en: a9233181feb1afb4
-  zh: e54f1498a0dea843
+  en: 6469cc8b50a563a9
+  zh: d05e3c03688e60ce
 /deepseek-ai-dsh-spill-policy/understand-the-implementation/shared-notice-ownership:
   en: 916aa902ea376c42
   zh: 51fbf25c1f1560d7
@@ -48,8 +48,8 @@
   en: 355ca3b01de5233e
   zh: 19a7c28a57171573
 /deepseek-ai-dsh-spill-policy/understand-the-implementation/failure-modes:
-  en: 5640d59fdf0e064f
-  zh: 7f92c52a1bdf5bff
+  en: f28a87691717bc28
+  zh: 5444fb5dd60e1eab
 /deepseek-ai-dsh-spill-policy/further-exploration:
   en: 12d9b1d0f29297ad
   zh: 9a63bab217d2086b
@@ -69,14 +69,14 @@
   en: f5d5f97a153f7c70
   zh: bee82b41983a66a0
 /deepseek-ai-dsh-spill-policy/known-limitations-and-deferred-work:
-  en: bd38d2abae4cb4e6
-  zh: 29acb530988ee2bd
+  en: 439abb17f3d4c49b
+  zh: 60b3026adf851daf
 /deepseek-ai-dsh-spill-policy/known-limitations-and-deferred-work/dev-note:
   en: a63e51f03bdb279f
   zh: 191a48d3bfc4a792
 /deepseek-ai-dsh-spill-policy/known-limitations-and-deferred-work/dev-note/future-per-tool-configuration:
-  en: 7e6c4300e87f3f07
-  zh: 7b97be5218905ecc
+  en: d925bade43775161
+  zh: b2d8dda0c867ce37
 /deepseek-ai-dsh-spill-policy/known-limitations-and-deferred-work/dev-note/future-earlier-spill:
   en: dbb9f9fe93996893
   zh: d9d3c1a46ea67595
