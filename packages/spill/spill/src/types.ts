@@ -70,6 +70,8 @@ export interface SaveTextSpill {
   suggestedName: string
   /** The full text to persist (UTF-8). */
   content: string
+  /** If supplied, call synchronously with the final reference before persisting. A throw cancels the save. */
+  checkReference?: (ref: SpillRef) => void
 }
 
 /** A saved spill artifact: its locator, byte length, and backend-specific retrieval guidance. */

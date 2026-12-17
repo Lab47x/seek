@@ -1,11 +1,9 @@
 /**
  * Tests for the spill-policy PLUGIN. It registers no service, only the
- * `tools/post-execute` transformer. We drive real tools through
+ * `tools/result-content` transformer. We drive real tools through
  * `executeToolFixture(ctx, ...)` and assert: disabled mode is a true no-op, an
  * oversized plain-text result is spilled and replaced with a preview + locator,
- * a small result and a non-text result pass through, `read` is skipped, and a
- * `saveText` failure / missing backend / missing owner all preserve the original
- * result without an `isError`.
+ * and failed storage still bounds model-visible content without changing success.
  */
 import { executeToolFixture, executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 
@@ -17,7 +15,7 @@ import Loader from '@deepseek-ai/cordis-plugin-loader'
 import { createLiveSession, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createUserMessage, type ToolCallId } from '@deepseek-ai/dsh-llm'
-import { estimateContent } from '@deepseek-ai/dsh-token-meter/estimate'
+import { estimateContent, estimateMessage, ROLE_OVERHEAD } from '@deepseek-ai/dsh-token-meter/estimate'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import { type SessionId } from '@deepseek-ai/dsh-session'
@@ -73,6 +71,8 @@ const testToolSignal = new AbortController().signal
 
 /** A stub spill backend recording its saves; `fail` exercises the best-effort fallback. */
 class StubStore extends SpillStore {
+  override readonly supportsReferenceCheck = true
+  locatorPrefix = '/spill/'
   saves: SaveTextSpill[] = []
   fail = false
   /** Per-save hang hook: each call awaits the returned promise before completing. */
@@ -81,12 +81,14 @@ class StubStore extends SpillStore {
   async saveText(input: SaveTextSpill): Promise<SpillRef> {
     if (this.fail) throw new Error('disk full')
     await this.gate?.()
-    this.saves.push(input)
-    return {
-      locator: brandString<SpillLocator>(`/spill/${input.suggestedName}`),
+    const ref = {
+      locator: brandString<SpillLocator>(`${this.locatorPrefix}${input.suggestedName}`),
       bytes: Buffer.byteLength(input.content, 'utf8'),
       retrievalHint: 'Use the stub retrieval path.',
     }
+    input.checkReference?.(ref)
+    this.saves.push(input)
+    return ref
   }
 }
 
@@ -163,6 +165,11 @@ describe('loader export shape', () => {
 })
 
 describe('config validation', () => {
+  it('rejects a missing inline limit or invalid batch budget', async () => {
+    await expect(setup({ maxBatchTokens: 100 })).rejects.toThrow(/requires maxInlineTokens/)
+    await expect(setup({ maxInlineTokens: 100, maxBatchTokens: -1 })).rejects.toThrow(/non-negative integer/)
+  })
+
   it('rejects a negative maxInlineTokens at load', async () => {
     await expect(setup({ maxInlineTokens: -1 })).rejects.toThrow(/non-negative integer/)
   })
@@ -199,15 +206,13 @@ describe('oversized plain-text replacement', () => {
     expect(Buffer.byteLength(text, 'utf8')).toBeLessThan(body.length)
   })
 
-  it('keeps the inline result when the notice-only replacement would exceed the cap', async () => {
-    // A body just over a tiny cap: the notice alone is larger than the cap, so
-    // there is no within-cap replacement — the policy keeps the inline result.
+  it('omits output when even the shortest notice would exceed the cap', async () => {
     const { ctx } = await setup({ maxInlineTokens: 4 })
     const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
     const body = 'xxxxx' // 5 bytes > 4, but far shorter than the notice
     ctx.tools.register(textTool('big', body))
     const result = await executeToolFixture(ctx, exec('big'))
-    expect(textOf(result.content)).toBe(body)
+    expect(estimateContent(result.content)).toBeLessThanOrEqual(4)
     expect(warn).toHaveBeenCalled()
   })
 
@@ -219,7 +224,7 @@ describe('oversized plain-text replacement', () => {
     expect(spill?.saves).toHaveLength(0)
   })
 
-  it('leaves a result with a non-text block unchanged', async () => {
+  it('bounds results with unsupported blocks without persisting their contents', async () => {
     const { ctx, spill } = await setup({ maxInlineTokens: 5 })
     ctx.tools.register(defineContentToolFixture({
       name: 'mixed',
@@ -231,7 +236,7 @@ describe('oversized plain-text replacement', () => {
     }))
     const result = await executeToolFixture(ctx, exec('mixed'))
     expect(spill?.saves).toHaveLength(0)
-    expect(result.content).toHaveLength(2)
+    expect(estimateContent(result.content)).toBeLessThanOrEqual(5)
   })
 })
 
@@ -272,12 +277,32 @@ describe.each(PTC_MODES)('outer PTC mode failure capture ($mode)', (mode) => {
   })
 })
 
-describe('read skip', () => {
+describe('bounded read', () => {
+  it('gives terminal guidance for a one-line read and a spill-file sibling', async () => {
+    const { ctx, spill } = await setup({ maxInlineTokens: 100, maxBatchTokens: 200 })
+    ctx.tools.register(defineContentToolFixture({
+      name: 'read', description: 'read', parameters: { path: { type: 'string' }, limit: { type: 'number' } },
+      async execute() { return [{ type: 'text', text: 'x'.repeat(1250) }] },
+    }))
+    const result = await ctx.tools.execute({
+      calls: ['source.txt', '/spill/check.txt'].map((path, i) => ({
+        type: 'tool-call', name: 'read', id: brandString<ToolCallId>(String(i)), arguments: JSON.stringify({ path, limit: 1 }),
+      })),
+      signal: testToolSignal, agent: exec('read').agent!,
+    })
+    expect(spill?.saves).toHaveLength(0)
+    for (const item of result.results) {
+      expect(textOf(item.result.content)).toContain('bounded byte range')
+      expect(estimateContent(item.result.content) + ROLE_OVERHEAD).toBeLessThanOrEqual(100)
+    }
+  })
+
   it('never spills the read tool result (avoids a read → spill → read loop)', async () => {
-    const { ctx, spill } = await setup({ maxInlineTokens: 10 })
+    const { ctx, spill } = await setup({ maxInlineTokens: 64 })
     ctx.tools.register(textTool('read', 'x'.repeat(1000)))
     const result = await executeToolFixture(ctx, exec('read'))
-    expect(textOf(result.content)).toBe('x'.repeat(1000))
+    expect(textOf(result.content)).toContain('bounded byte range')
+    expect(estimateContent(result.content)).toBeLessThanOrEqual(64)
     expect(spill?.saves).toHaveLength(0)
   })
 })
@@ -529,23 +554,98 @@ describe('nested-call skip', () => {
 })
 
 describe('best-effort fallback', () => {
-  it('keeps the original result when saveText fails', async () => {
-    const { ctx, spill } = await setup({ maxInlineTokens: 10 })
+  it.each([0, 4, 64])('rejects an unrepresentable locator before saving at a budget of %i', async (budget) => {
+    const { ctx, spill } = await setup({ maxInlineTokens: budget })
+    if (!spill) throw new Error('expected a store')
+    spill.locatorPrefix = '/private/'.repeat(100)
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
+    ctx.tools.register(textTool('big', 'x'.repeat(2000)))
+    const result = await executeToolFixture(ctx, exec('big'))
+    expect(estimateContent(result.content)).toBeLessThanOrEqual(budget)
+    expect(textOf(result.content)).not.toContain('stored at')
+    expect(spill.saves).toHaveLength(0)
+    expect(warn).toHaveBeenCalled()
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('/private/')
+  })
+
+  it('prices blocked feedback, final replacements, role framing and forwarded context together', async () => {
+    const { ctx } = await setup({ maxInlineTokens: 128, maxBatchTokens: 128 })
+    const value = [{ type: 'text' as const, text: 'x'.repeat(4096) }]
+    const extra = createUserMessage({ content: value, source: { kind: 'test' } })
+    ctx.on('tools/post-execute', async (exec, _result, next): Promise<PostToolDecision> => {
+      const decision = await next()
+      if (exec.name === 'blocked') return {
+        kind: 'block', feedback: value, info: { name: 'ApprovalError', code: 'APPROVAL_REJECTED' },
+      }
+      return exec.name === 'changed' ? { kind: 'accept', value, additionalContexts: [extra] } : decision
+    })
+    const names = ['plain', 'blocked', 'changed']
+    for (const name of names) ctx.tools.register(textTool(name, 'tiny'))
+    const result = await ctx.tools.execute({
+      calls: names.map(name => ({ type: 'tool-call', name, id: brandString<ToolCallId>(name), arguments: '{}' })),
+      signal: testToolSignal, agent: exec('plain').agent!,
+    })
+    expect(result.results).toHaveLength(3)
+    expect(result.results[1]?.result).toMatchObject({ isError: true, error: { info: { code: 'APPROVAL_REJECTED' } } })
+    expect(result.results[2]?.result).toMatchObject({ isError: false, value })
+    const total = result.results.reduce((sum, { result }) => sum + estimateContent(result.content) + ROLE_OVERHEAD
+      + (result.additionalContexts ?? []).reduce((cost, message) => cost + estimateMessage(message), 0), 0)
+    expect(total).toBeLessThanOrEqual(128)
+  })
+
+  it('bounds every pre-aborted synthetic response including its role', async () => {
+    const { ctx } = await setup({ maxInlineTokens: 128, maxBatchTokens: 128 })
+    ctx.tools.register(textTool('check', 'x'.repeat(4096)))
+    const result = await ctx.tools.execute({
+      calls: Array.from({ length: 12 }, (_, index) => ({
+        type: 'tool-call', name: 'check', id: brandString<ToolCallId>(String(index)), arguments: '{}',
+      })),
+      signal: AbortSignal.abort(), agent: exec('check').agent!,
+    })
+    expect(result.results).toHaveLength(12)
+    expect(result.results.every(item => item.result.isError)).toBe(true)
+    const total = result.results.reduce((sum, { result }) => sum + estimateContent(result.content) + ROLE_OVERHEAD, 0)
+    expect(total).toBeLessThanOrEqual(128)
+  })
+
+  it('shares one batch budget and preserves a buried assertion with a retrieval path', async () => {
+    const { ctx, spill } = await setup({ maxInlineTokens: 192, maxBatchTokens: 256 })
+    const body = 'x'.repeat(2000) + '\nAssertionError: parser.ts:27 private-marker\n' + 'y'.repeat(2000)
+    ctx.tools.register(textTool('check', body))
+    const result = await ctx.tools.execute({
+      calls: ['a', 'b'].map(id => ({ type: 'tool-call', id: brandString<ToolCallId>(id), name: 'check', arguments: '{}' })),
+      signal: testToolSignal,
+      agent: exec('check').agent!,
+    })
+    expect(result.results.reduce((sum, item) => sum + estimateContent(item.result.content), 0)).toBeLessThanOrEqual(256)
+    expect(spill?.saves).toHaveLength(2)
+    for (const item of result.results) {
+      const text = textOf(item.result.content)
+      expect(text).toContain('parser.ts:27')
+      expect(text).toContain('/spill/check.txt')
+      expect(text).not.toContain('private-marker')
+    }
+  })
+
+  it('keeps a diagnostic and warns when saveText fails', async () => {
+    const { ctx, spill } = await setup({ maxInlineTokens: 128 })
     spill!.fail = true
     const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
-    ctx.tools.register(textTool('big', 'x'.repeat(1000)))
+    ctx.tools.register(textTool('big', 'x'.repeat(1000) + '\nFAIL parser.ts:27\n' + 'x'.repeat(1000)))
     const result = await executeToolFixture(ctx, exec('big'))
-    expect(textOf(result.content)).toBe('x'.repeat(1000))
+    expect(textOf(result.content)).toContain('Full output unavailable')
+    expect(textOf(result.content)).toContain('parser.ts:27')
+    expect(estimateContent(result.content)).toBeLessThanOrEqual(128)
     expect(result.isError).toBe(false)
     expect(warn).toHaveBeenCalled()
   })
 
-  it('keeps the original result when no spill backend is loaded', async () => {
+  it('bounds the preview when no spill backend is loaded', async () => {
     const { ctx } = await setup({ maxInlineTokens: 10 }, false)
     const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
     ctx.tools.register(textTool('big', 'x'.repeat(1000)))
     const result = await executeToolFixture(ctx, exec('big'))
-    expect(textOf(result.content)).toBe('x'.repeat(1000))
+    expect(textOf(result.content)).toBe('[Output omitted]')
     expect(warn).toHaveBeenCalled()
   })
 
@@ -618,22 +718,19 @@ describe('composition', () => {
     expect(result.isError).toBe(false)
     if (result.isError) throw new Error('expected replacement success')
     expect(result.value).toEqual(replacement)
-    expect(textOf(result.content)).toBe('z'.repeat(500))
+    expect(textOf(result.content)).toBe('[Output omitted]')
     expect(spill?.saves).toHaveLength(0)
   })
 })
 
 describe('cap invariant', () => {
-  it('keeps the inline result when the notice alone exceeds the cap, even for a large original', async () => {
-    // A large body (so it is well over the cap) but a cap smaller than the
-    // notice itself: there is no within-cap replacement, so the policy must keep
-    // the inline result rather than emit content over maxInlineTokens.
+  it('uses a short warning even for a large original', async () => {
     const { ctx } = await setup({ maxInlineTokens: 8 })
     const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
     const body = 'x'.repeat(5000)
     ctx.tools.register(textTool('big', body))
     const result = await executeToolFixture(ctx, exec('big'))
-    expect(textOf(result.content)).toBe(body)
+    expect(textOf(result.content)).toBe('[Output omitted]')
     expect(warn).toHaveBeenCalled()
   })
 })

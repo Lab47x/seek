@@ -8,7 +8,7 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
-import { mkdir, open } from 'node:fs/promises'
+import { mkdir, open, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -90,6 +90,8 @@ export interface SaveTextOptions {
   suggestedName: string
   /** Full text to persist. */
   content: string
+  /** A throw rejects the save before creating the file. */
+  checkPath?: (path: string) => void
 }
 
 /** A written spill file. */
@@ -108,6 +110,7 @@ export interface SavedText {
 export async function saveTextFile(options: SaveTextOptions): Promise<SavedText> {
   const dir = sessionDir(options.root, options.sessionId)
   const path = join(dir, `${randomBytes(6).toString('hex')}-${encodeSegment(options.suggestedName)}`)
+  options.checkPath?.(path)
   let handle
   for (;;) {
     await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -123,9 +126,14 @@ export async function saveTextFile(options: SaveTextOptions): Promise<SavedText>
     }
   }
   try {
-    await handle.writeFile(options.content)
-  } finally {
-    await handle.close()
+    try {
+      await handle.writeFile(options.content)
+    } finally {
+      await handle.close()
+    }
+  } catch (error) {
+    await unlink(path)
+    throw error
   }
   return { path, bytes: Buffer.byteLength(options.content, 'utf8') }
 }

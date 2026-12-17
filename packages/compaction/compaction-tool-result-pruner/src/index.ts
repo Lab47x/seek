@@ -84,6 +84,12 @@ export class ToolResultPruner extends Service {
     const totalChars = this.measureContent(blocks)
     if (totalChars <= this.config.thresholdChars) return null
 
+    // A prune has no storage capability. Preserve diagnostic and recovery records
+    // verbatim until a checkpoint can price and cite them as a complete unit.
+    const diagnostic = /\b(?:AssertionError|FAIL(?:ED)?|error TS[0-9]+|panic:|exit (?:code|status))/i
+    const recovery = /Full formatted result stored at:|Full output unavailable|Read shortened/i
+    if (blocks.some(block => block.type === 'text' && (diagnostic.test(block.text) || recovery.test(block.text)))) return null
+
     const removedStart = this.config.headChars
     const removedEnd = totalChars - this.config.tailChars
     const pruned: ContentBlock[] = []
@@ -146,6 +152,7 @@ export class ToolResultPruner extends Service {
     let charsRemoved = 0
     for (const { seq, event } of candidates) {
       const original = session.deriveEventMessage(event) as ToolResultMessage
+      if (event.data.error?.name === 'ApprovalError') continue
       const content = this.pruneContent(original.content)
       if (content === null) continue
       const charsBefore = this.measureContent(original.content)

@@ -22,6 +22,8 @@ interface SaveTextSpill {
   suggestedName: string
   /** The full text to persist (UTF-8). */
   content: string
+  /** If supplied, call synchronously with the final reference before persisting. A throw cancels the save. */
+  checkReference?: (ref: SpillRef) => void
 }
 ```
 
@@ -89,7 +91,7 @@ type SpillLocator = Branded<'SpillLocator'>
 
 `SpillStore` (`ctx.spillStore`, defined in [`packages/spill/spill/src/index.ts`](../../packages/spill/spill/src/index.ts)) is a one-method abstract service: `saveText(input) → Promise<SpillRef>`. It persists the FULL `content` and REJECTS on a real storage failure (permissions, ENOSPC, backend unavailable). The seam owns storage only: no retention policy, no tool-result replacement, no retrieval/search API.
 
-The local backend ([dsh-spill-local](../../packages/spill/spill-local)) writes under `<root>/session-<hash>/<random>-<safeName>` — a configured or lazily-created private (0700) root, a `sha256(sessionId)` session subdir, and an exclusive owner-only (`open(path, 'wx', 0o600)`) write so a planted symlink cannot redirect it. Its `locator` is the local path and its `retrievalHint` tells the model to use `read` or `grep` on that path. The policy consumer ([dsh-spill-policy](../../packages/spill/spill-policy)) replaces an over-`maxInlineTokens` text/image result with ordered head/tail content and a spill address, best-effort: a save failure keeps the original inline result rather than turning a successful call into an `isError`.
+The [local store](../../packages/spill/spill-local) writes exclusive owner-only files in a private directory under `<root>/session-<hash>/<random>-<safeName>`. It advertises `supportsReferenceCheck` and gives the [policy](../../packages/spill/spill-policy) the exact path, size and retrieval hint before writing. A rejected notice leaves no file. A failed save or unavailable check keeps the model-facing preview within budget and preserves the original tool status. Current read permissions and cleanup determine whether the file remains accessible.
 
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
@@ -109,7 +111,7 @@ Semantics every implementation must honor:
 
 - saveText persists the FULL `content` verbatim and returns an opaque locator, exact byte length, and model-facing retrieval guidance.
 - Storage is scoped by the request's SaveTextSpill.owner session; the backend chooses a private (not world-readable) location and a collision-free name derived from — never equal to — the caller's `suggestedName`.
-- `saveText` REJECTS on a real storage failure (permissions, ENOSPC, backend unavailable); the caller decides how to degrade (the spill policy treats a rejection as best-effort and keeps the inline result).
+- `saveText` REJECTS on a real storage failure (permissions, ENOSPC, backend unavailable). The spill policy bounds model-facing previews on rejection and leaves log-only program copies intact.
 
 ```ts cordis-catalog
 /**

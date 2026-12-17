@@ -80,5 +80,10 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
     contextPressure: SessionProjectionSummaryExcluded<ContextPressureProjection>
     /** Heuristic system/tools/message composition of the next request. */
     contextBreakdown: SessionProjectionSummaryExcluded<ContextBreakdownProjection>
+    /** Current compaction policy and latest committed checkpoint prices, when mounted. */
+    contextCapacity: SessionProjectionSummaryExcluded<{
+      limits: { inputCeiling: number; output: number | null; headroom: number } | null
+      reduction: { original: number; net: number } | null
+    }>
   }
 }

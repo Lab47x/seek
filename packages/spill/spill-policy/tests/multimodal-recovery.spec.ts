@@ -15,7 +15,7 @@ import * as ToolFs from '@deepseek-ai/dsh-tool-fs'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   createAssistantMessage, createToolResultMessage, createUserMessage, LlmAdapter, LlmRuntime,
-  resolveImageAttachmentAccess, type ToolCallId,
+  markAgentLoopRequest, resolveImageAttachmentAccess, type ToolCallId,
 } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, GenerateOptions, ImageBlock, StreamChunk, UserMessage } from '@deepseek-ai/dsh-llm'
 import { deepSeekImageRequestPricing, resolveAdapterOptions } from '@deepseek-ai/dsh-llm-deepseek'
@@ -93,6 +93,7 @@ async function setup(mode: 'native' | 'ptc' = 'native', maxInlineTokens = CAP) {
     ends: [{ type: 'text', text: 'A' }, image(red), { type: 'text', text: LONG }, image(blue), { type: 'text', text: 'C' }],
     middle: [{ type: 'text', text: LONG }, image(green), { type: 'text', text: LONG }],
     small: [{ type: 'text', text: SMALL }],
+    diagnostic: [{ type: 'text', text: LONG + 'AssertionError: parser.ts:27 private-marker\n' + LONG + '[exit code: 1]' }],
   }
   const gates = new Map<string, () => Promise<void>>()
   for (const [name, content] of Object.entries(originals)) {
@@ -131,6 +132,40 @@ async function setup(mode: 'native' | 'ptc' = 'native', maxInlineTokens = CAP) {
 }
 
 describe('multimodal recovery through real providers', () => {
+  it('preserves a middle diagnostic and recovers its complete line with a permitted read', async () => {
+    const { execute } = await setup()
+    const preview = textOf((await execute('diagnostic')).content)
+    expect(preview).toContain('parser.ts:27')
+    expect(preview).toContain('[exit code: 1]')
+    expect(preview).not.toContain('private-marker')
+    const locator = /Full formatted result stored at: (.+?)\. Use read/.exec(preview)?.[1]
+    if (!locator) throw new Error('missing result locator')
+    const read = await execute('read', { file_path: locator, offset: 601, limit: 1 })
+    expect(textOf(read.content)).toContain('AssertionError: parser.ts:27 private-marker')
+    await rm(locator)
+    const expired = await execute('read', { file_path: locator, offset: 601, limit: 1 })
+    expect(expired.isError).toBe(true)
+    expect(textOf(expired.content)).not.toContain('private-marker')
+  })
+
+  it('stops before the physical adapter when mandatory role framing alone cannot fit', async () => {
+    const { ctx } = await setup('native', 3)
+    const callId = brandString<ToolCallId>('framing')
+    const stream = ctx.llm.stream(markAgentLoopRequest({
+      provider: 'vision', model: MODEL, messages: [
+        createAssistantMessage({ source: { provider: 'vision', model: MODEL }, content: [
+          { type: 'tool-call', id: callId, name: 'inspect', arguments: '{}' },
+        ] }),
+        createToolResultMessage({ callId, content: [], isError: true }),
+      ],
+    }))
+    const chunks: StreamChunk[] = []
+    for await (const chunk of stream) chunks.push(chunk)
+    expect(chunks.at(-1)).toMatchObject({
+      type: 'finish', reason: { kind: 'error', failure: { code: 'TOOL_RESULT_LIMIT' } },
+    })
+  })
+
   it('reports a spilled image notice to the program without restoring the omitted image', async () => {
     const { ctx, root, green, session, execute } = await setup('ptc', 512)
     await ctx.plugin(Subprocess)

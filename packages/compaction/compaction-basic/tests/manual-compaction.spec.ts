@@ -134,7 +134,7 @@ async function loopHarness(): Promise<LoopHarness> {
 async function seedHistory(harness: LoopHarness): Promise<void> {
   harness.agent.followup(createUserMessage({
     content: [{ type: 'text', text: PROMPT }],
-    source: { kind: 'user' },
+    source: { kind: 'test' },
   }))
   await harness.agent.whenIdle()
   harness.log.length = 0
@@ -182,7 +182,7 @@ async function closedConversation(ctx: Context, turns = 2, lastTurnNumber = turn
     session.append('turn/start', { turn })
     session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: `${PROMPT} ${turn}` }],
-      source: { kind: 'user' },
+      source: { kind: 'test' },
     }), { surfaceOp: 'append' })
     session.append('step/start', { turn, step: 1 })
     if (index === 1) {
@@ -253,7 +253,7 @@ describe('compactNow through the real loop', () => {
           type: 'image',
           attachment: { attachmentId: `sha256:${'a'.repeat(64)}` as never, mediaType: 'image/png', bytes: 1, width: 1, height: 1 },
         }],
-        source: { kind: 'user' },
+        source: { kind: 'test' },
       }))
       await agent.whenIdle()
       const source = agent.session.snapshotEvents().find(event => event.type === 'user/message')!
@@ -275,8 +275,7 @@ describe('compactNow through the real loop', () => {
     compact.gate = gate.promise
 
     const running = compact.compactNow(agent, SIGNAL)
-    await Promise.resolve()
-    expect(log).toEqual(['compaction/start:null'])
+    await vi.waitFor(() => { expect(log).toEqual(['compaction/start:null']) })
     agent.followup(createUserMessage({
       content: [{ type: 'text', text: 'after compaction' }],
       source: { kind: 'user' },
@@ -401,7 +400,7 @@ describe('compactNow through the real loop', () => {
     const markers = compactEvents(agent.session)
     expect(markers.map(event => event.type)).toEqual(['compaction/start', 'compaction/end'])
     expect(markers[1]?.type === 'compaction/end' && markers[1].data.error)
-      .toContain('summarizer unavailable')
+      .toContain('Compaction failed')
 
     agent.followup(createUserMessage({
       content: [{ type: 'text', text: 'runs after the failure' }],
@@ -420,6 +419,21 @@ describe('compactNow transaction and failure classification', () => {
   })
   afterEach(async () => {
     await fixtureCtx.fiber.dispose()
+  })
+
+  it('retains the active view when the full instructions leave no room for a smaller checkpoint', async () => {
+    const { compact } = detachedService()
+    const session = await createUnpublishedSession(fixtureCtx, { id: brandString<SessionId>('instructions-only') })
+    for (const text of [PROMPT, 'continue']) {
+      session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text }], source: { kind: 'user' },
+      }), { surfaceOp: 'append' })
+    }
+    const previous = [...session.surface.nodes]
+    const agent = fakeAgent(session, () => () => {})
+    expect((await rejection(compact.compactNow(agent, SIGNAL))).code).toBe('summary')
+    expect(session.surface.nodes).toEqual(previous)
+    expect(derivedText(session)).toEqual([PROMPT, 'continue'])
   })
 
   it('returns null without writing a bracket for history that cannot be compacted', async () => {
@@ -714,7 +728,7 @@ describe('compactNow transaction and failure classification', () => {
     expect(error.code).toBe('commit')
     expect(released).toBe(1)
     const end = session.snapshotEvents().findLast(event => event.type === 'compaction/end')
-    expect(end?.type === 'compaction/end' && end.data.error).toContain('summary record rejected')
+    expect(end?.type === 'compaction/end' && end.data.error).toContain('Compaction failed')
     expect(end?.type === 'compaction/end' && end.data.turn).toBeNull()
   })
 
@@ -741,7 +755,7 @@ describe('compactNow transaction and failure classification', () => {
     for (const text of [PROMPT, 'recent tail']) {
       session.append('user/message', createUserMessage({
         content: [{ type: 'text', text }],
-        source: { kind: 'user' },
+        source: { kind: 'test' },
       }), { surfaceOp: 'append' })
     }
     const agent = fakeAgent(session, () => () => undefined)
@@ -817,7 +831,7 @@ describe('compactNow transaction and failure classification', () => {
     const events = compactEvents(session)
     expect(events.map(event => event.type)).toEqual(['compaction/start', 'compaction/end'])
     expect(events[1]?.type === 'compaction/end' && events[1].data.error)
-      .toContain('summarizer aborted')
+      .toContain('Compaction failed')
   })
 
   it('classifies agent cancellation during maintenance as an expected cancellation', async () => {

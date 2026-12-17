@@ -96,7 +96,7 @@ A provider whose tool depends on Agent state includes an `AgentToolRegistry` (ex
 
 `ctx.tools.guard(guard)` registers a monotonic synchronous guard after the extensible `tools/pre-execute` waterfall: a returned reason denies the call, and no later listener can turn that denial back into permission. The pipeline's events give plugins more control — `tools/pre-execute` decides allow/deny/ask, `tools/execute` wraps dispatch for timeout or retry, `tools/post-execute` inspects or replaces the result, and `tools/result` observes the frozen final outcome. Pass `{ recheck: true }` to an idempotent guard to also check before asking for approval and just before executing the body. Plan mode uses this option to enforce the host-only `planSafe` declaration. Each root execution carries its submitted `batchSize` for shared result budgets.
 
-A tool’s `projectContent` installs execution-prepared content before post-execute policies. Policies may still replace or block it; `finalizeContent` remains the final content transform after those policies.
+A tool’s `projectContent` prepares content before post-execution policy. After policy and `finalizeContent`, the `tools/result-content` waterfall can limit model-facing content and additional contexts. It also processes skipped responses. The outcome, canonical value and error metadata stay intact.
 
 ### Run tools on execution hosts
 

@@ -482,6 +482,7 @@ export class ToolExecutionPipeline {
         return assertNever(outcome, 'scheduled tool outcome')
     }
     const { result } = outcome
+    let postResult: ToolExecutionResult
     try {
       const project = this.contentProjectors.get(exec)
       this.contentProjectors.delete(exec)
@@ -489,16 +490,12 @@ export class ToolExecutionPipeline {
       const projected = content === undefined
         ? result
         : this.markCanonical(exec, this.materializeFinalResult({ ...result, content }))
-      const postResult = await this.postExecute(exec, projected)
-      return this.finish(
-        exec,
-        this.callerCancelled(exec) && !postResult.isError
-          ? this.cancellationResult(exec, postResult)
-          : postResult,
-      )
+      postResult = await this.postExecute(exec, projected)
+      if (this.callerCancelled(exec) && !postResult.isError) postResult = this.cancellationResult(exec, postResult)
     } catch (error: unknown) {
-      return this.finish(exec, toolErrorResult(error))
+      postResult = toolErrorResult(error)
     }
+    return this.finish(exec, postResult)
   }
 
   /**
@@ -509,7 +506,7 @@ export class ToolExecutionPipeline {
    * @returns the materialized final result.
    * @internal
    */
-  private finish(exec: ToolRunContext, result: ToolExecutionResult): ToolExecutionResult {
+  private async finish(exec: ToolRunContext, result: ToolExecutionResult): Promise<ToolExecutionResult> {
     let materializedResult: ToolExecutionResult
     try {
       materializedResult = this.materializeFinalResult(result)
@@ -522,8 +519,29 @@ export class ToolExecutionPipeline {
     } catch (error: unknown) {
       finalResult = this.materializeFinalResult(toolErrorResult(error))
     }
-    this.notifyResult(exec, finalResult)
-    return finalResult
+    const retained = await this.retainResult(exec, finalResult)
+    this.notifyResult(exec, retained)
+    return retained
+  }
+
+  /**
+   * Restrict the display copy even when the scheduler skips the tool pipeline.
+   * @param exec - prepared call or scheduler input for a skipped call.
+   * @param result - authoritative outcome after cancellation and policy.
+   * @returns frozen result with only its model-facing fields projected.
+   */
+  async retainResult(exec: ToolExecutionInput, result: ToolExecutionResult): Promise<ToolExecutionResult> {
+    const retained = await this.ctx.waterfall(
+      scopeTarget(this.tools, exec.agent), 'tools/result-content', exec, deepFreeze(result),
+      () => Promise.resolve(result),
+    )
+    if (retained === result) return result
+    const { additionalContexts: _contexts, ...rest } = result
+    return this.materializeFinalResult({
+      ...rest,
+      content: retained.content,
+      ...retained.additionalContexts === undefined ? {} : { additionalContexts: retained.additionalContexts },
+    })
   }
 
   /** Apply the snapshotted tool-owned content transform without exposing other result fields. */

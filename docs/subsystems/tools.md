@@ -1157,4 +1157,25 @@ Observe the frozen, lossless-JSON final outcome. Listener failures are contained
 Types: [Scoped](scope.md)
 
 Source: [`packages/core/tools/src/events.ts`](../../packages/core/tools/src/events.ts)
+
+<a id="toolsresult-content--waterfall"></a>
+
+#### `tools/result-content` — waterfall
+
+Restrict model-facing content after all policy, cancellation and tool-owned formatting. Includes skipped calls. The value, status and metadata stay intact.
+
+```ts cordis-catalog
+/**
+ * Restrict model-facing content after all policy, cancellation and tool-owned
+ * formatting. Includes skipped calls. The value, status and metadata stay intact.
+ * @param exec - scoped invocation including its original batch size.
+ * @param result - frozen outcome before retention.
+ * @mode waterfall
+ */
+'tools/result-content'( this: Scoped<ToolsService>, exec: ToolExecutionInput, result: Readonly<ToolExecutionResult>, next: () => Promise<Pick<ToolExecutionResult, 'content' | 'additionalContexts'>>, ): Promise<Pick<ToolExecutionResult, 'content' | 'additionalContexts'>>
+```
+
+Types: [Scoped](scope.md)
+
+Source: [`packages/core/tools/src/events.ts`](../../packages/core/tools/src/events.ts)
 <!-- END GENERATED cordis-surface -->

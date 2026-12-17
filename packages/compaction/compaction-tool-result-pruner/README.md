@@ -45,7 +45,7 @@ Every tool result whose text exceeds the threshold is replaced by a trimmed vers
 
 ### Setting the size limits
 
-All settings are optional; the defaults trim any result with more than 8,192 text characters to its first 4,096 plus its last 1,024, joined by the marker. The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-compaction-tool-result-pruner) is the exhaustive source.
+All settings are optional. Defaults retain the first 4,096 and last 1,024 text characters when a result exceeds 8,192. A recognized failure, exit status or recovery notice keeps that result intact until a checkpoint can cite it.
 
 | Field | Default | Meaning |
 |---|---|---|

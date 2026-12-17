@@ -1,6 +1,6 @@
 /** Tool contribution changes and shared execution policy events. @module */
 import type { Scoped } from '@deepseek-ai/dsh-scope'
-import type { ToolExecution, ToolDispatchExecution, ToolExecutionResult, PreToolDecision, PostToolDecision } from './contracts.ts'
+import type { ToolExecutionInput, ToolExecution, ToolDispatchExecution, ToolExecutionResult, PreToolDecision, PostToolDecision } from './contracts.ts'
 import type { ToolsService } from './index.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -39,6 +39,17 @@ declare module '@deepseek-ai/cordis' {
      * @mode waterfall
      */
     'tools/post-execute'(this: Scoped<ToolsService>, exec: ToolExecution, result: Readonly<ToolExecutionResult>, next: () => Promise<PostToolDecision>): Promise<PostToolDecision>
+    /**
+     * Restrict model-facing content after all policy, cancellation and tool-owned
+     * formatting. Includes skipped calls. The value, status and metadata stay intact.
+     * @param exec - scoped invocation including its original batch size.
+     * @param result - frozen outcome before retention.
+     * @mode waterfall
+     */
+    'tools/result-content'(
+      this: Scoped<ToolsService>, exec: ToolExecutionInput, result: Readonly<ToolExecutionResult>,
+      next: () => Promise<Pick<ToolExecutionResult, 'content' | 'additionalContexts'>>,
+    ): Promise<Pick<ToolExecutionResult, 'content' | 'additionalContexts'>>
     /**
      * Observe the frozen, lossless-JSON final outcome. Listener failures are contained.
      * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): keyed by `exec.agent`.

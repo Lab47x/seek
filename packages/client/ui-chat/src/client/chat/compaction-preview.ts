@@ -36,7 +36,7 @@ export function compactionRows(ctx: Context): (sessionId: SessionId) => Compacti
       if (cancelled()) return null
       let result
       try {
-        result = await ctx.remote.session.events({ address, throughSeq: summarySeq, maxMessages: 1 }, active)
+        result = await ctx.remote.session.events({ address, throughSeq: summarySeq + 1, maxMessages: 2 }, active)
       } catch (_error) {
         // A cancelled row has no read failure to display.
         return cancelled() ? null : t('message.compaction.readFailed')
@@ -44,10 +44,14 @@ export function compactionRows(ctx: Context): (sessionId: SessionId) => Compacti
       if (cancelled()) return null
       if (!result.ok) return t('message.compaction.readFailed')
       const event = result.value.records.find(entry => entry.event.seq === summarySeq)?.event
-      const text = event && summaryText(event)
+      if (!event) return t('message.compaction.notFound')
+      const text = summaryText(event)
       if (text === undefined) return t('message.compaction.notFound')
+      const adjacent = result.value.records.find(entry => entry.event.seq === summarySeq + 1)?.event
+      const checkpoint = adjacent && checkpointText(event.data, adjacent)
+      const summaryMarkdown = checkpoint ?? text
       const identity = address.kind === 'session' ? [address.sessionId] : [address.parentSessionId, address.childSessionId, address.mode]
-      ctx.sidebarRight.openContent('compaction-summary', { summaryMarkdown: text }, {
+      ctx.sidebarRight.openContent('compaction-summary', { summaryMarkdown }, {
         key: JSON.stringify([...identity, summarySeq]),
       })
       return null
@@ -73,4 +77,25 @@ function summaryText(event: { readonly type: string; readonly data: unknown }): 
   }
   const markdown = text.join('')
   return markdown.trim() === '' ? undefined : markdown
+}
+
+/** Display all carried text as literal Markdown code, including untrusted excerpts. */
+function checkpointText(summary: unknown, event: { type: string; data: unknown }): string | undefined {
+  if (event.type !== 'user/message' || !summary || typeof summary !== 'object'
+    || !('compactionId' in summary) || typeof summary.compactionId !== 'string') return
+  const message = event.data
+  if (!message || typeof message !== 'object' || !('source' in message) || !('content' in message)) return
+  const source = message.source
+  if (!source || typeof source !== 'object' || !('kind' in source) || source.kind !== 'compact-checkpoint'
+    || !('compactionId' in source) || source.compactionId !== summary.compactionId || !Array.isArray(message.content)) return
+  const blocks: readonly unknown[] = message.content
+  const parts: string[] = []
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object' || !('type' in block) || block.type !== 'text'
+      || !('text' in block) || typeof block.text !== 'string') return
+    parts.push(block.text)
+  }
+  const text = parts.join('\n')
+  if (!text.trim()) return
+  return text.split('\n').map(line => `    ${line}`).join('\n')
 }

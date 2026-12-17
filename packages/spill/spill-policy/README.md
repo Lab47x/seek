@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Keep oversized text and image results within a shared estimated token budget. The model receives ordered head/tail content and a path to the complete result. Images remain in attachment storage; the result file records their readable paths. Omitting `maxInlineTokens` disables retention, and recovery failures leave the original content visible.
+Limit individual tool results and complete batches. Oversized text and image results include a preview and, when available, a path to the saved output. A failed save leaves a bounded warning and preview. Omit `maxInlineTokens` to disable retention.
 
 ## Table of Contents
 
@@ -25,7 +25,7 @@ Keep oversized text and image results within a shared estimated token budget. Th
 <a id="use-this-package"></a>
 ## Use this package
 
-Mount the policy alongside a spill backend. Text and images share the configured budget after post-execute policy accepts the result.
+Mount the policy alongside a spill backend. The final model-visible result shares its allowance with forwarded context after policy, cancellation and formatting.
 
 ### Minimal configuration
 
@@ -41,12 +41,13 @@ Load a spill backend and set `maxInlineTokens` in estimated tokens:
 | Field | Default | Meaning |
 |---|---|---|
 | `maxInlineTokens` | omitted | Estimated token cap for retained text, images, image descriptions, and notices; omission disables retention |
+| `maxBatchTokens` | `maxInlineTokens` | Estimated root batch cap divided equally among submitted calls. Requires an inline cap. |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-spill-policy) is the exhaustive source for every accepted field. A negative or fractional cap fails plugin load rather than corrupting per-call behavior.
 
 ### What the model sees
 
-Oversized results keep their original order. Each end receives half the budget remaining after omission notices; text may be split, while each image is retained or omitted whole. Images inside the omitted interval are omitted too. A successful replacement stays within the configured token estimate:
+Before saving, the store checks whether the exact retrieval notice fits. The policy keeps a diagnostic category, file location and exit status when available and affordable. It divides the remaining allowance between the two ends, retaining whole images. A typical preview follows.
 
 ```text
 <retained head/tail preview>
@@ -54,19 +55,19 @@ Oversized results keep their original order. Each end receives half the budget r
 (Omitted N bytes. Full formatted result stored at: /…/session-…/…-web_fetch.txt. Use read with offset/limit, or grep this path to search within it.)
 ```
 
-The notice also reports omitted image counts. A notice-only result is allowed when no preview fits; if the notice itself exceeds the cap, the original content stays visible. The full result file keeps all accepted text and an attachment path at each image position, so the model can use `read` and then `read_image`. Attachment bytes are not copied into this file. Local attachment objects persist independently of spill cleanup.
+The notice reports omitted bytes and images. The result file keeps all accepted text and each readable image path. Use `read` to retrieve a range and `read_image` to inspect an image. Attachment storage retains the bytes independently of spill cleanup.
 
 ### Which results are affected
 
-The policy accepts text/image sequences. Results within budget, `read`, blocked decisions, value replacements, and other block types pass through. Text-only nested results are bounded only in their log copies. Provider or tool limits applied before this policy cannot be recovered here.
+The batch budget includes message framing, blocked feedback, rendered value replacements, skipped calls and forwarded context. An oversized `read` never spills again. Request one line alone, then use an authorized byte-range viewer if that line still exceeds the limit. A shortened preview cannot recover earlier truncation.
 
 ### Best-effort failure behavior
 
-A missing owner or spill backend, failed storage, missing route image pricing, or unavailable execution-world image path logs a warning and keeps the original content. The policy never substitutes an unreadable path for an image.
+Unavailable storage, missing image pricing and unreadable attachment paths trigger a warning. Agent-facing results receive a bounded text preview. A standalone programmatic result or nested dispatch log retains its original content when recovery fails.
 
 ### The durable log copy
 
-PTC programs receive complete canonical values. Image-bearing sub-results are bounded before forwarding to the model; when every image is omitted, the model still receives the retained text and recovery notice. The dispatch log uses the same retained content. Text-only sub-call logs, including `read`, are bounded asynchronously without delaying program values.
+PTC programs keep their canonical values. The policy prices forwarded context against the outer call and can reduce a nested preview to its recovery notice. If the extra context cannot fit, it is omitted with a warning. The dispatch log retains the nested copy.
 
 -----
 
@@ -84,7 +85,7 @@ The pure retention function selects ordered content by cost; the plugin owns pol
 
 ### The two arms
 
-The prepended `tools/post-execute` listener delegates before bounding accepted content. `tools/ptc-dispatch-log` shares the same helper. MCP's `projectContent` installs real image blocks before these policies; later content replacement, value replacement, or blocking remains authoritative.
+The prepended `tools/result-content` listener delegates before bounding final content and additional context. The separate `tools/ptc-dispatch-log` listener processes nested log copies.
 
 <a id="shared-notice-ownership"></a>
 ### Shared notice ownership
@@ -101,7 +102,7 @@ The browser-safe `./notice` entry owns `formatSpillNotice(omitted, ref, images)`
 
 ### Failure modes
 
-Recovery or pricing failures preserve the input and log the reason. Negative, fractional, or unsafe-integer budgets fail at plugin load. Results containing unsupported block types remain unchanged.
+Negative, fractional or unsafe integer budgets fail at load. Failed recovery cannot change a successful tool outcome into a failed action.
 
 </details>
 
@@ -144,8 +145,8 @@ Append-only; newly visible content follows the reusable request prefix and does 
 These limits define when the policy cannot help. They are current package constraints.
 
 - **Text recognition cannot authenticate output** — a tool can print the same notice text; `hasSpillNotice` identifies a text convention, not proof that the policy saved a result.
-- **Unavailable recovery or pricing** — images require a route calculator and execution-readable attachment paths; otherwise the original content stays visible. Unsupported blocks, blocked feedback, and `read` also pass through.
-- **A notice that cannot fit disables replacement for that call** — a tiny cap or long locator leaves the oversized original inline after the backend has already saved an unreferenced spill.
+- **Unavailable recovery** — the preview cannot restore omitted content after storage or pricing fails. Inspect current state before repeating any action.
+- **Very small budgets** can prevent even a minimal notice from fitting. The agent stops before sending a result without required framing or content. Increase the limits or use fewer parallel calls.
 
 <a id="dev-note"></a>
 ### Dev Note
@@ -157,7 +158,7 @@ This Dev Note is working context for maintainers: open directions. It is explici
 
 #### Future: per-tool configuration
 
-Per-tool opt-out or per-tool policy declarations remain deferred; the built-in `read` skip covers the known loop, and a second real tool need would justify configuration.
+The `read` exception avoids creating a new spill while retrieving an existing one.
 
 #### Future: earlier spill
 

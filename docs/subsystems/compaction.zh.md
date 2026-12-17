@@ -256,6 +256,25 @@ Source: [`packages/compaction/compaction-tool-result-pruner/src/index.ts`](../..
 
 ### `compaction/*` events
 
+<a id="compactioncontext-window--bail"></a>
+
+#### `compaction/context-window` — bail
+
+Supply a request limit when the adapter omits public context metadata. The first positive window applies only to compaction and admission.
+
+```ts cordis-catalog
+/**
+ * Supply a request limit when the adapter omits public context metadata.
+ * The first positive window applies only to compaction and admission.
+ * @param provider - provider owning the routed model.
+ * @param model - exact model id.
+ * @mode bail
+ */
+'compaction/context-window'(provider: string, model: string): number | undefined
+```
+
+Source: [`packages/compaction/compaction/src/index.ts`](../../packages/compaction/compaction/src/index.ts)
+
 <a id="compactionsummary-error--waterfall"></a>
 
 #### `compaction/summary-error` — waterfall

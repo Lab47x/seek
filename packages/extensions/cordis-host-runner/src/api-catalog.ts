@@ -5270,8 +5270,13 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
   {
     key: 'spillStore',
     summary: 'Abstract spill storage service.',
-    description: 'Abstract spill storage service. Subclass, implement saveText, and load the subclass as a plugin — it registers as `ctx.spillStore` (one implementation per context; loading a second throws, cordis\' standard duplicate-service behavior).\n\nSemantics every implementation must honor:\n\n- saveText persists the FULL `content` verbatim and returns an opaque locator, exact byte length, and model-facing retrieval guidance.\n- Storage is scoped by the request\'s SaveTextSpill.owner session; the backend chooses a private (not world-readable) location and a collision-free name derived from — never equal to — the caller\'s `suggestedName`.\n- `saveText` REJECTS on a real storage failure (permissions, ENOSPC, backend unavailable); the caller decides how to degrade (the spill policy treats a rejection as best-effort and keeps the inline result).',
+    description: 'Abstract spill storage service. Subclass, implement saveText, and load the subclass as a plugin — it registers as `ctx.spillStore` (one implementation per context; loading a second throws, cordis\' standard duplicate-service behavior).\n\nSemantics every implementation must honor:\n\n- saveText persists the FULL `content` verbatim and returns an opaque locator, exact byte length, and model-facing retrieval guidance.\n- Storage is scoped by the request\'s SaveTextSpill.owner session; the backend chooses a private (not world-readable) location and a collision-free name derived from — never equal to — the caller\'s `suggestedName`.\n- `saveText` REJECTS on a real storage failure (permissions, ENOSPC, backend unavailable). The spill policy bounds model-facing previews on rejection and leaves log-only program copies intact.',
     methods: [
+      {
+        signature: 'readonly supportsReferenceCheck: boolean = false',
+        description: 'Set true only when saveText honors checkReference before writing any bytes.',
+        parameters: [],
+      },
       {
         signature: 'abstract saveText(input: SaveTextSpill): Promise<SpillRef>',
         description: 'Persist `input.content` to a session-scoped spill artifact.',
@@ -6814,6 +6819,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [],
   },
   {
+    name: 'compaction/context-window',
+    mode: 'bail',
+    signature: '\'compaction/context-window\'(provider: string, model: string): number | undefined',
+    summary: 'Supply a request limit when the adapter omits public context metadata.',
+    description: 'Supply a request limit when the adapter omits public context metadata. The first positive window applies only to compaction and admission.',
+    parameters: [{ name: 'provider', description: 'provider owning the routed model.' }, { name: 'model', description: 'exact model id.' }],
+  },
+  {
     name: 'compaction/summary-error',
     mode: 'waterfall',
     signature: '\'compaction/summary-error\'(payload: { session: Session; sourceEventSeqs: readonly SessionSeq[]; error: unknown; signal?: AbortSignal }, next: () => boolean): boolean',
@@ -7420,6 +7433,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'Observe the frozen, lossless-JSON final outcome.',
     description: 'Observe the frozen, lossless-JSON final outcome. Listener failures are contained. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): keyed by `exec.agent`.',
     parameters: [{ name: 'exec', description: 'the execution object that traversed the pipeline.' }, { name: 'result', description: 'a deep-frozen snapshot of the final returned result.' }],
+  },
+  {
+    name: 'tools/result-content',
+    mode: 'waterfall',
+    signature: '\'tools/result-content\'( this: Scoped<ToolsService>, exec: ToolExecutionInput, result: Readonly<ToolExecutionResult>, next: () => Promise<Pick<ToolExecutionResult, \'content\' | \'additionalContexts\'>>, ): Promise<Pick<ToolExecutionResult, \'content\' | \'additionalContexts\'>>',
+    summary: 'Restrict model-facing content after all policy, cancellation and tool-owned formatting.',
+    description: 'Restrict model-facing content after all policy, cancellation and tool-owned formatting. Includes skipped calls. The value, status and metadata stay intact.',
+    parameters: [{ name: 'exec', description: 'scoped invocation including its original batch size.' }, { name: 'result', description: 'frozen outcome before retention.' }],
   },
   {
     name: 'user-questions/request',
@@ -11927,7 +11948,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SaveTextSpill',
-    declaration: 'export interface SaveTextSpill {\n    owner: SpillOwner;\n    source: SpillSource;\n    suggestedName: string;\n    content: string;\n}',
+    declaration: 'export interface SaveTextSpill {\n    owner: SpillOwner;\n    source: SpillSource;\n    suggestedName: string;\n    content: string;\n    checkReference?: (ref: SpillRef) => void;\n}',
   },
   {
     name: 'ScheduleCatalogEntry',

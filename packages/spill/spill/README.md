@@ -63,7 +63,7 @@ Storage is grouped by the owning session: forked sessions inherit existing locat
 
 ### Failures and recovery
 
-`saveText` rejects only on a real storage failure — permissions, no space left, or a backend that is down. The caller decides how to degrade: the shipped policy treats a rejection as best-effort, logs a warning, and keeps the original inline result, so a spill failure never turns a successful tool call into an error or hides content. If no backend is mounted, there is nothing to save; load `dsh-spill-local` or another backend in the composition.
+A failed write rejects `saveText`. Stores advertising `supportsReferenceCheck` must call `input.checkReference` when provided, using the exact final reference before writing. If it throws, the save must reject without retaining the text. The shipped policy uses a bounded preview when saving fails or the store lacks this check. A successful tool action remains successful.
 
 -----
 

@@ -1564,7 +1564,7 @@ describe('TypeScript SDK snapshots over the jsonrpc runtime', () => {
         const initialMessages = initialRequest.messages as JsonObject[]
         const summaryMessages = summaryRequest.messages as JsonObject[]
         const continuationMessages = continuationRequest.messages as JsonObject[]
-        expect(summaryRequest.tools).toEqual(initialRequest.tools)
+        expect(summaryRequest.tools).toBeUndefined()
         expect(continuationRequest.tools).toEqual(initialRequest.tools)
         expect(continuationRequest.provider).toBe(initialRequest.provider)
         expect(continuationRequest.model).toBe(initialRequest.model)
@@ -1615,13 +1615,13 @@ describe('TypeScript SDK snapshots over the jsonrpc runtime', () => {
           } })]),
         } } })
         const summaries = events.filter(event => event.type === 'compaction/summary')
+        expect(events.filter(event => event.type === 'compaction/end').map(event => event.data.error)).toEqual([undefined])
         expect(summaries).toHaveLength(1)
         expect(summaries[0]).toMatchObject({ data: {
           llmStreamCall: true,
           rawOutput: [{ type: 'text', text: 'Read red.png and report MINIMAL_IMAGE_OK.' }],
         } })
         expect(summaries[0]?.data).not.toHaveProperty('sourceCommandId')
-        expect(events.filter(event => event.type === 'compaction/end')).toHaveLength(1)
         expect(events.filter(event => event.type === 'compaction/error')).toHaveLength(0)
         const offloads = events.filter(event => event.type === 'image/offload')
         expect(offloads).toHaveLength(1)

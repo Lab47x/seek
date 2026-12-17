@@ -143,31 +143,34 @@ describe('multimodal spill', () => {
     expect(await savedResult(result.content)).toContain('[Image:')
   })
 
-  it('keeps original images when their recovery paths cannot be resolved', async () => {
+  it('bounds the preview when their recovery paths cannot be resolved', async () => {
     const { ctx, execute } = await setup([text('A'.repeat(4000)), image()], 200)
     vi.spyOn(ctx.fs, 'processPathFromHostPath').mockReturnValue(undefined)
     const warning = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
     const result = await execute()
-    expect(result.content.some(block => block.type === 'image')).toBe(true)
-    expect(warning).toHaveBeenCalledWith(expect.stringContaining('no readable attachment path'))
+    expect(estimateContent(result.content)).toBeLessThanOrEqual(200)
+    expect(JSON.stringify(result.content)).toContain('Full output unavailable')
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('full output could not be saved'))
   })
 
-  it('keeps original images when the route has no visual token calculator', async () => {
+  it('bounds the preview when the route has no visual token calculator', async () => {
     const { ctx, execute } = await setup([text('A'.repeat(4000)), image()], 200)
     vi.spyOn(ctx.llm, 'imageRequestPricing').mockReturnValue(undefined)
     const warning = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
     const result = await execute()
-    expect(result.content.some(block => block.type === 'image')).toBe(true)
-    expect(warning).toHaveBeenCalledWith(expect.stringContaining('no image token calculator'))
+    expect(estimateContent(result.content)).toBeLessThanOrEqual(200)
+    expect(JSON.stringify(result.content)).toContain('Full output unavailable')
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('full output could not be saved'))
   })
 
-  it('preserves images after the execution filesystem is unmounted', async () => {
+  it('bounds the preview after the execution filesystem is unmounted', async () => {
     const { ctx, execute, fsFiber } = await setup([text('A'.repeat(4000)), image()], 200)
     await fsFiber.dispose()
     const warning = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
     const result = await execute()
-    expect(result.content.some(block => block.type === 'image')).toBe(true)
-    expect(warning).toHaveBeenCalledWith(expect.stringContaining('no readable attachment path'))
+    expect(estimateContent(result.content)).toBeLessThanOrEqual(200)
+    expect(JSON.stringify(result.content)).toContain('Full output unavailable')
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('full output could not be saved'))
   })
 
   it('preserves direct programmatic image results without an active model route', async () => {
@@ -181,16 +184,17 @@ describe('multimodal spill', () => {
     const result = await executeToolFixture(ctx, { signal: new AbortController().signal,
       callId: brandString<ToolCallId>('offline'), name: 'offline_image', arguments: {} })
     expect(result.content).toEqual([{ type: 'image', attachment }])
-    expect(warning).toHaveBeenCalledWith(expect.stringContaining('no image token calculator'))
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('full output could not be saved'))
   })
 
-  it('preserves content when the image calculator loses an occurrence', async () => {
+  it('bounds the preview when the image calculator loses an occurrence', async () => {
     const { ctx, execute } = await setup([text('A'.repeat(4000)), image()], 200)
     vi.spyOn(ctx.llm, 'imageRequestPricing').mockReturnValue({ priceImages: () => [] })
     const warning = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
     const result = await execute()
-    expect(result.content.some(block => block.type === 'image')).toBe(true)
-    expect(warning).toHaveBeenCalledWith(expect.stringContaining('inconsistent occurrence count'))
+    expect(estimateContent(result.content)).toBeLessThanOrEqual(200)
+    expect(JSON.stringify(result.content)).toContain('Full output unavailable')
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('full output could not be saved'))
   })
 
   it.each([false, true])('forwards omitted-image recovery only for successful PTC results (failure: %s)', async (failure) => {
@@ -239,6 +243,8 @@ describe('multimodal spill', () => {
     expect(JSON.stringify(context?.content)).toContain('Omitted 1 images.')
     const logged = session.snapshotEvents().find(event => event.type === 'tool/ptc-dispatch')
     if (logged?.type !== 'tool/ptc-dispatch') throw new Error('missing dispatch')
-    expect(logged.data.content).toEqual(context?.content)
+    const originalNotice = logged.data.content.at(-1)
+    const forwarded = context?.content.at(-1)
+    expect(originalNotice?.type === 'text' ? originalNotice.text : '').toContain(forwarded?.type === 'text' ? forwarded.text : 'missing')
   })
 })

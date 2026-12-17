@@ -39,10 +39,13 @@ declare module '@deepseek-ai/cordis' {
  *   backend chooses a private (not world-readable) location and a collision-free
  *   name derived from — never equal to — the caller's `suggestedName`.
  * - `saveText` REJECTS on a real storage failure (permissions, ENOSPC, backend
- *   unavailable); the caller decides how to degrade (the spill policy treats a
- *   rejection as best-effort and keeps the inline result).
+ *   unavailable). The spill policy bounds model-facing previews on rejection
+ *   and leaves log-only program copies intact.
  */
 export abstract class SpillStore extends Service {
+  /** Set true only when saveText honors checkReference before writing any bytes. */
+  readonly supportsReferenceCheck: boolean = false
+
   constructor(ctx: Context) {
     super(ctx, 'spillStore')
   }

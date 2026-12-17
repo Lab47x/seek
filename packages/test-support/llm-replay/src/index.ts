@@ -82,7 +82,7 @@ export interface ReplayModelConfig {
   name?: string
   /** Optional selector description. */
   description?: string
-  /** Optional positive integer context capacity published by the replay adapter. */
+  /** Published context capacity. Omitted capacities use the replay window for admission only. */
   contextWindow?: number
   /** Optional declared input modalities, so a scenario can exercise capability gates (e.g. image-capable `read_image`). */
   inputModalities?: readonly ModelModality[]
@@ -1087,11 +1087,20 @@ export function installLlmReplay(ctx: Context, config: ReplayConfig): ReplayHand
     })()
   }
   const providers = config.providers ?? []
-  const dispose = providers.length > 0
-    ? ctx.llm.registerAdapter(providers.map(provider => provider.id), new ReplayAdapter(providers, replay))
+  const providerIds = providers.map(provider => provider.id)
+  const disposeReplay = providers.length > 0
+    ? ctx.llm.registerAdapter(providerIds, new ReplayAdapter(providers, replay))
     : ctx.on('llm/stream', (options: GenerateOptions<string>, _next) => replay(options))
+  // Historical fixtures omit request/context capacity. Give only our own
+  // replay routes the reference window without changing their logged metadata.
+  const disposeWindow = ctx.on('compaction/context-window', (provider) => {
+    if (providerIds.includes(provider)) return 1_000_000
+  })
   return {
-    dispose,
+    dispose() {
+      disposeWindow()
+      disposeReplay()
+    },
     assertConsumed(): void {
       const problems: string[] = []
       if (nextScript < scripts.length) {
