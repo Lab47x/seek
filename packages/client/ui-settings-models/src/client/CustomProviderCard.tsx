@@ -27,8 +27,9 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import type { ChangeEvent, ReactNode } from 'react'
+import type { SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
-import { apiKeyFailure } from './apiKey.ts'
+import { apiKeyFailure, validEndpoint } from './apiKey.ts'
 import { ApiKeyInput } from './ApiKeyInput.tsx'
 import { EditorFooter } from './EditorFooter.tsx'
 import { validateDeepSeekModels } from './DeepSeekModelsEditor.tsx'
@@ -66,15 +67,6 @@ const BASE_URL_PLACEHOLDERS: Readonly<Record<string, ModelsKey>> = {
   'google-generative-ai': 'customGeminiBaseUrlPlaceholder',
 }
 
-function isHttpUrl(value: string): boolean {
-  try {
-    const protocol = new URL(value).protocol
-    return protocol === 'http:' || protocol === 'https:'
-  } catch {
-    return false
-  }
-}
-
 /** A requirement of the card that no field reports until a create is refused for it. */
 type Requirement = 'route' | 'baseURL' | 'models' | 'key'
 
@@ -100,6 +92,8 @@ export interface CustomProviderCardProps {
   readOnly: boolean
   /** Close the card; `changed` reports whether a provider was created. */
   onClose: (changed: boolean) => void
+  /** First-run setup continues to model selection after a successful creation. */
+  onCreated?: (provider: string, revision: number, endpoint: string) => void
   /**
    * Called once per change with whether the create or the list's endpoint
    * interrogation is in flight, so the owner can hold its surface still.
@@ -131,18 +125,18 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
    * the fields that describe the provider are settled and the retry path is
    * the credential alone.
    */
-  const [committed, setCommitted] = useState(false)
+  const [committed, setCommitted] = useState<SettingsNamespaceView>()
   /** Refused creates so far, and the requirements the last one found unmet. */
   const [refused, setRefused] = useState<{ attempt: number; unmet: ReadonlySet<Requirement> }>({ attempt: 0, unmet: new Set() })
   const card = useInvalidFocus(refused.attempt)
   const disabled = props.readOnly || busy
   /** Everything but the key stops being editable once the provider exists. */
-  const profileDisabled = disabled || committed
+  const profileDisabled = disabled || committed !== undefined
 
   const routeInvalid = route.length > 0 && !ROUTE_PATTERN.test(route)
-  const routeTaken = taken.includes(route)
+  const routeTaken = committed === undefined && taken.includes(route)
   const normalizedBaseURL = baseURL.trim()
-  const baseUrlInvalid = baseURL.length > 0 && !isHttpUrl(normalizedBaseURL)
+  const baseUrlInvalid = baseURL.length > 0 && !validEndpoint(normalizedBaseURL)
   // Rows are checked by the same per-row validator the editor cards use, so a
   // bad row is named by its position here too. Capacities have route-level
   // fallbacks; what a route cannot default is at least one model. Every row of
@@ -151,7 +145,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
   const modelFailure = validateDeepSeekModels(models)
     ?? validateReasoningEfforts(models, reasoning.levelsOnly ? reasoning.levels : undefined)
   // A blank key is a legal choice only where the protocol can authenticate without one.
-  const keyMissing = protocolNeedsKey(protocol) && keyDraft.trim().length === 0
+  const keyMissing = (committed !== undefined || protocolNeedsKey(protocol)) && keyDraft.trim().length === 0
   const keyFailure = keyMissing ? 'keyRequired' as const : apiKeyFailure(keyDraft)
   // The typed key with paste whitespace removed. A blank field yields an empty
   // string, which the create path reads as "no key supplied" — a route may
@@ -169,11 +163,11 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
   /** Whether the last refused create found this requirement unmet and it still is. */
   const reported = (requirement: Requirement): boolean => refused.unmet.has(requirement) && unmet.has(requirement)
 
-  /** Perform the create, returning a failure message or undefined. */
-  const createOnce = async (): Promise<string | undefined> => {
+  const createOnce = async (): Promise<string | SettingsNamespaceView> => {
+    let view = committed
     const keyRef = deriveKeyRef(route)
     const storesKey = keyValue.length > 0
-    if (!committed) {
+    if (!view) {
       const profile = {
         ...displayName.length === 0 ? {} : { displayName },
         // The profile names the conventional reference only when this card is
@@ -200,15 +194,18 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
       // not re-run this mutate: the revision it holds is the one this write
       // just superseded, so the Host would answer `settings-conflict` and the
       // key could never be stored from this card at all.
-      setCommitted(true)
+      view = written.view
+      setCommitted(view)
     }
     if (storesKey) {
-      const stored = await operations.storeCredential(keyRef, keyValue)
+      const stored = await operations.storeCredential(keyRef, keyValue, {
+        view, path: ['providers', route], createdEndpoint: normalizedBaseURL, conflict: t('conflict'),
+      })
       // The profile landed; saying the key did not is the only honest report,
       // and the retry above now goes straight back to this write.
       if (stored !== undefined) return stored
     }
-    return undefined
+    return view
   }
 
   const create = async (): Promise<void> => {
@@ -216,11 +213,12 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
     setFailure(undefined)
     try {
       const outcome = await createOnce()
-      if (outcome !== undefined) {
+      if (typeof outcome === 'string') {
         setFailure(outcome)
         return
       }
-      onClose(true)
+      if (props.onCreated) props.onCreated(route, outcome.revision, normalizedBaseURL)
+      else onClose(true)
     } finally {
       setBusy(false)
     }
@@ -230,7 +228,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
     setKeyDraft(event.target.value)
   }, [])
 
-  const cancel = useCallback((): void => { onClose(committed) }, [committed, onClose])
+  const cancel = useCallback((): void => { onClose(committed !== undefined) }, [committed, onClose])
 
   const submit = useCallback((): void => {
     if (ready) void create()

@@ -366,21 +366,46 @@ export class SettingsForms extends Service {
    * @param ns Profile entry id.
    * @param ops Ordered form edits.
    * @param expectedRevision Revision returned by describe.
+   * @param dependency Additional namespace revision required by the edits, checked under the same editor lock.
    */
-  async mutate(ns: string, ops: readonly SettingsPathOp[], expectedRevision?: number): Promise<void> {
+  async mutate(
+    ns: string, ops: readonly SettingsPathOp[], expectedRevision?: number,
+    dependency?: { ns: string; revision: number },
+  ): Promise<void> {
     await this.write(ns, (current, base, schema) => ops.reduce((value, op) => {
       if (op.op === 'set') return applyPathOp(value, op, schema)
       const parent = op.path.slice(0, -1).reduce<unknown>((node, key) => member(node, key), value)
       if (Array.isArray(parent)) return applyPathOp(value, op, schema)
       const inherited = op.path.reduce<unknown>((node, key) => member(node, key, true), base)
       return applyPathOp(value, inherited === undefined ? op : { op: 'set', path: op.path, value: inherited }, schema)
-    }, current), expectedRevision, ops.map(op => op.path))
+    }, current), expectedRevision, ops.map(op => op.path), dependency)
+  }
+
+  /**
+   * Run a dependent write only while a redacted settings snapshot is current.
+   * @param guard - Namespace revision and JSON of the selected effective value. The value also detects revision reuse after restart.
+   * @param run - One operation under the editor locks. It must not edit settings. Its rejection propagates.
+   * @throws SettingsConflictError if the namespace or the selected value changed.
+   */
+  async withSnapshot(
+    guard: { ns: string; revision: number; path: readonly string[]; snapshot: string },
+    run: () => Promise<void>,
+  ): Promise<void> {
+    await this.ownerContext.configEditor.withCurrentConfiguration(async () => {
+      const descriptor = this.describe({ redactSecrets: true }).find(row => row.ns === guard.ns)
+      const value = guard.path.reduce<unknown>((node, key) => member(node, key, true), descriptor?.value)
+      if (descriptor?.revision !== guard.revision || JSON.stringify(value ?? null) !== guard.snapshot) {
+        throw new SettingsConflictError(guard.ns as SettingsNamespace, guard.revision, descriptor?.revision ?? -1)
+      }
+      await run()
+    })
   }
 
   private async write(
     ns: string,
     change: (current: Record<string, unknown>, base: Record<string, unknown>, schema: z) => Record<string, unknown>,
     expected?: number, paths: readonly (readonly string[])[] = [],
+    dependency?: { ns: string; revision: number },
   ): Promise<void> {
     const entry = this.ownerContext.configEditor.entries().find(row => row.options.id === ns)
     const schema = entry === undefined ? undefined : this.schema(entry)
@@ -391,7 +416,14 @@ export class SettingsForms extends Service {
       if (path.length && !isVolatilePath(schema, path)) throw new Error(`Config field "${path.join('.')}" is not volatile`)
     }
     await this.ownerContext.configEditor.edit(entry, (raw, inherited) => {
-      const descriptor = this.describe().find(row => row.ns === ns)
+      const descriptors = this.describe()
+      if (dependency) {
+        const required = descriptors.find(row => row.ns === dependency.ns)
+        if (!required || required.revision !== dependency.revision) {
+          throw new SettingsConflictError(dependency.ns as SettingsNamespace, dependency.revision, required?.revision ?? -1)
+        }
+      }
+      const descriptor = descriptors.find(row => row.ns === ns)
       if (descriptor === undefined) throw new Error(`Plugin entry "${ns}" is no longer configurable`)
       if (expected !== undefined && descriptor.revision !== expected) {
         throw new SettingsConflictError(ns as SettingsNamespace, expected, descriptor.revision)

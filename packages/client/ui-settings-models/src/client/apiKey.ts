@@ -56,3 +56,16 @@ export function apiKeyFailure(draft: string): ApiKeyFailureKey | undefined {
   if (!LEGAL_API_KEY.test(value)) return 'keyIllegalCharacters'
   return undefined
 }
+
+/**
+ * Mirror the Host endpoint policy without changing valid provider paths.
+ * @param value - draft URL to check before sending to the Host.
+ * @returns whether discovery and profile storage are allowed.
+ */
+export function validEndpoint(value: string): boolean {
+  const url = URL.parse(value)
+  if (!url || url.username || url.password || url.hash) return false
+  if ([...url.searchParams.keys()].some(key => /^(?:api[-_]?key|key|access[-_]?token|token|password|secret)$/i.test(key))) return false
+  if (url.protocol === 'https:') return true
+  return url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+}

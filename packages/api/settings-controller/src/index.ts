@@ -149,6 +149,7 @@ export class SettingsController extends TypertRemoteService {
    * @param ns - namespace key to write.
    * @param ops - the edits to apply, in order.
    * @param expectedRevision - revision the caller read; `undefined` writes unconditionally.
+   * @param dependency - optional namespace revision this edit also relies on.
    * @returns the namespace's redacted view after the write.
    * @throws RemoteError when the request is invalid, no provider is mounted, or the provider refuses the write.
    */
@@ -157,8 +158,9 @@ export class SettingsController extends TypertRemoteService {
     ns: string,
     ops: SettingsPathOpView[],
     expectedRevision: number | undefined,
+    dependency?: { ns: string; revision: number },
   ): Promise<SettingsNamespaceView> {
-    return this.write(ns, 'mutate', ops, expectedRevision)
+    return this.write(ns, 'mutate', ops, expectedRevision, dependency)
   }
 
   /**
@@ -193,6 +195,7 @@ export class SettingsController extends TypertRemoteService {
     mode: 'update' | 'replace' | 'mutate',
     input: Record<string, JsonValue> | SettingsPathOpView[],
     expectedRevision: number | undefined,
+    dependency?: { ns: string; revision: number },
   ): Promise<SettingsNamespaceView> {
     const parsed = settingsNamespaceRequestSchema.safeParse({ ns })
     if (!parsed.success) {
@@ -203,7 +206,7 @@ export class SettingsController extends TypertRemoteService {
     try {
       if (mode === 'update') await settings.update(namespace, input, expectedRevision)
       else if (mode === 'replace') await settings.replace(namespace, input, expectedRevision)
-      else await settings.mutate(namespace, input as SettingsPathOp[], expectedRevision)
+      else await settings.mutate(namespace, input as SettingsPathOp[], expectedRevision, dependency)
     } catch (error: unknown) {
       throw rejected(ns, error)
     }

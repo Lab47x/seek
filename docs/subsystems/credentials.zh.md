@@ -242,9 +242,10 @@ Host service backing the generated `ctx.remote.credentials` namespace. It carrie
  * this direction only: no read path returns it.
  * @param ref - reference name to store under.
  * @param value - the non-empty secret value.
+ * @param guard - Hold the saved settings snapshot through the write. Omit for independent credentials.
  * @throws RemoteError when the request is invalid, no provider is mounted, or the provider refuses the write.
  */
-@Remote async set(ref: string, value: string): Promise<void>
+@Remote async set( ref: string, value: string, guard?: { ns: string; revision: number; path: string[]; snapshot: string }, ): Promise<void>
 
 /**
  * Remove one reference from a configuration surface.

@@ -6,6 +6,7 @@
  */
 
 import { Context } from '@deepseek-ai/cordis'
+import { SettingsConflictError } from '@deepseek-ai/dsh-settings'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { CredentialProvider } from '@deepseek-ai/dsh-credentials'
 import type { CredentialInfo } from '@deepseek-ai/dsh-credentials/types'
@@ -24,6 +25,9 @@ const describeRequestSchema = z.object({
   refs: z.array(credentialRefSchema).max(MAX_DESCRIBE_REFS),
 })
 const setRequestSchema = z.object({ ref: credentialRefSchema, value: z.string().min(1) })
+const settingsGuardSchema = z.object({
+  ns: z.string().min(1), revision: z.number().int().nonnegative(), path: z.array(z.string()), snapshot: z.string().min(1),
+}).strict()
 const unsetRequestSchema = z.object({ ref: credentialRefSchema })
 
 /** Parse the domain constraints that are more specific than generated TypeScript codecs. */
@@ -95,14 +99,35 @@ export class CredentialsController extends TypertRemoteService {
    * this direction only: no read path returns it.
    * @param ref - reference name to store under.
    * @param value - the non-empty secret value.
+   * @param guard - Hold the saved settings snapshot through the write. Omit for independent credentials.
    * @throws RemoteError when the request is invalid, no provider is mounted, or the provider refuses the write.
    */
   @Remote
-  async set(ref: string, value: string): Promise<void> {
+  async set(
+    ref: string, value: string,
+    guard?: { ns: string; revision: number; path: string[]; snapshot: string },
+  ): Promise<void> {
     const request = parseRequest('credentials.set', setRequestSchema, { ref, value })
     const branded = credentialRef(request.ref)
-    const credentials = this.provider()
-    await this.write(request.ref, () => credentials.set(branded, request.value))
+    const store = () => {
+      const credentials = this.provider()
+      return this.write(request.ref, () => credentials.set(branded, request.value))
+    }
+    if (guard === undefined) return store()
+    const checked = parseRequest('credentials.set', settingsGuardSchema, guard)
+    const settings = this.ctx.get('settings')
+    if (!settings) throw new RemoteError('gateway/internal', 'Settings are unavailable. Reopen provider settings.', {})
+    try {
+      await settings.withSnapshot(checked, store)
+    } catch (error) {
+      if (error instanceof SettingsConflictError) {
+        throw new RemoteError('settings/conflict', error.message, {
+          ns: checked.ns, expected: error.expected, actual: error.actual,
+        })
+      }
+      if (error instanceof RemoteError) throw error
+      throw new RemoteError('settings/rejected', 'Unable to verify the provider settings. Reload and retry.', { ns: checked.ns })
+    }
   }
 
   /**

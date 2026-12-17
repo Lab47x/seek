@@ -1,10 +1,4 @@
-/**
- * Official-DeepSeek first-run step. Readiness comes from the same
- * provider/settings/credential join as the Models page: any provider the user
- * can already talk to ends the step, and only a user with none is offered the
- * official DeepSeek route. The step reuses that page's credential editor in
- * the onboarding plugin's shared modal, so the key is entered once.
- */
+/** First-run model setup and the existing account-menu credential editor. */
 import type { TrackProductEvent } from '@deepseek-ai/dsh-client-product-analytics/client'
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -14,6 +8,7 @@ import type { ModelsSettingsState, ModelsSettingsStore } from './store.ts'
 import { onboardingReadiness } from './store.ts'
 import type { ModelsOperations } from './operations.ts'
 import type { SettingsSchemaOperations } from './schema-operations.ts'
+import { ConnectionChooser } from './ConnectionChooser.tsx'
 import { ProviderEditor } from './ProviderEditor.tsx'
 import type {} from './slot-contract.ts'
 import type { en } from './locales.ts'
@@ -53,18 +48,25 @@ function assertNever(_value: never): never {
 }
 
 /**
- * Prompt a first-run user for the official DeepSeek credential while no
- * provider can serve requests and that credential is writable.
+ * Offer setup until the saved default can serve requests or the user skips setup.
  * @param props - settings-shell owner state and Models feature dependencies.
  * @returns the onboarding modal or null when onboarding needs no intervention.
  */
 export function DeepSeekOnboardingDialog(props: DeepSeekOnboardingDialogProps): ReactNode {
   const { complete, controller, useModels, useAutomatic, operations, schema, t, renderSlot, track, explicit = false } = props
   const [apiKey, setApiKey] = useState(explicit)
+  const [chooser, setChooser] = useState(false)
+  const [official, setOfficial] = useState(false)
+  const openSignIn = useCallback(() => { setOfficial(true); setChooser(false) }, [])
   const automaticOnMount = useAutomatic(value => value)
   const [automatic] = useState(automaticOnMount)
   const state = useModels(snapshot => snapshot)
   const readiness = onboardingReadiness(state)
+  const profile = state.namespaces.get('seek-cli')
+  const skipped = profile !== undefined && schema.getPath(profile.value, ['skipSetup']) === true
+  const offerChooser = profile !== undefined && !official && !explicit && !skipped &&
+    (chooser || readiness.kind === 'credential-missing' || readiness.kind === 'setup-required')
+  useEffect(() => { if (offerChooser) setChooser(true) }, [offerChooser])
 
   useEffect(() => {
     if ((automatic || explicit) && state.status === 'idle') void controller.load()
@@ -72,12 +74,12 @@ export function DeepSeekOnboardingDialog(props: DeepSeekOnboardingDialogProps): 
 
   useEffect(() => {
     if (
-      (!automatic && !explicit)
+      (!automatic && !explicit) || (!explicit && skipped)
       || readiness.kind === 'adapter-absent'
-      || (!explicit && readiness.kind === 'provider-ready')
+      || (!explicit && !offerChooser && readiness.kind === 'provider-ready')
       || readiness.kind === 'unavailable'
     ) complete()
-  }, [complete, readiness.kind, explicit, automatic])
+  }, [complete, readiness.kind, explicit, automatic, offerChooser, skipped])
 
   const finishCredential = useCallback((changed: boolean): void => {
     if (!changed) {
@@ -89,7 +91,11 @@ export function DeepSeekOnboardingDialog(props: DeepSeekOnboardingDialogProps): 
 
   const onSubmitCredential = useCallback((): void => { track?.('api_key_save_click', {}) }, [track])
 
-  if (!automatic && !explicit) return null
+  if ((!automatic || skipped) && !explicit) return null
+  if (offerChooser) return <ConnectionChooser
+    state={state} controller={controller} operations={operations} schema={schema} t={t}
+    complete={complete} signIn={openSignIn}
+  />
 
   switch (readiness.kind) {
     case 'loading':
@@ -99,6 +105,7 @@ export function DeepSeekOnboardingDialog(props: DeepSeekOnboardingDialogProps): 
     case 'provider-ready':
       if (!explicit) return null
       break
+    case 'setup-required':
     case 'credential-missing':
       break
     /* v8 ignore next -- every current readiness variant is handled above */

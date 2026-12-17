@@ -3,6 +3,7 @@
  *
  * @module @deepseek-ai/dsh-agent-default-model
  */
+import { isDeepStrictEqual } from 'node:util'
 import type {} from '@deepseek-ai/dsh-settings'
 
 import type { Volatile } from '@deepseek-ai/cordis'
@@ -29,6 +30,8 @@ export interface Config {
   model: Volatile<string>
   /** Adapter-owned reasoning effort; omission follows the provider default. */
   reasoningEffort: Volatile<string | undefined>
+  /** An explicit selection can match the inherited provider and model exactly. */
+  selected: Volatile<boolean | undefined>
 }
 
 /** Project stored settings onto the Agent-facing selection type. */
@@ -53,6 +56,7 @@ export class AgentDefaultModelConfig extends Service {
     provider: z.string().required().volatile(),
     model: z.string().required().volatile(),
     reasoningEffort: z.string().volatile(),
+    selected: z.boolean().volatile(),
   })
 
   constructor(private readonly ownerContext: Context, private config: Config) {
@@ -78,18 +82,22 @@ export class AgentDefaultModelConfig extends Service {
    * editor keeps its composition entry. Saves commit in submission order; a failed
    * save rejects its caller without blocking later saves.
    * @param next - resolved selection accepted by an entry point.
+   * @param mode - initialize only an untouched profile under the editor lock. Explicit saves always replace it.
    * @returns fulfillment after the optional profile write settles.
    */
-  async saveSelection(next: ModelSelection): Promise<void> {
+  async saveSelection(next: ModelSelection, mode: 'explicit' | 'initialize' = 'explicit'): Promise<void> {
     const entry = this.ownerContext.fiber.entry
     if (entry === undefined) return
     const editor = this.ctx.get('configEditor')
     if (editor === undefined) return
     const config = {
-      provider: next.provider, model: next.model,
+      provider: next.provider, model: next.model, selected: true,
       ...next.reasoningEffort === undefined ? {} : { reasoningEffort: String(next.reasoningEffort) },
     }
-    const saved = this.saves.then(() => editor.edit(entry, () => config))
+    const saved = this.saves.then(() => editor.edit(entry, (current, inherited) => {
+      if (mode === 'initialize' && (current.selected || !isDeepStrictEqual(current, inherited))) return current
+      return config
+    }))
     this.saves = saved.catch(() => {})
     await saved
   }

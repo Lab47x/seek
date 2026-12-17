@@ -467,7 +467,7 @@ describe('ModelsSection', () => {
     fireEvent.click(edit)
     fireEvent.change(within(card).getByLabelText<HTMLInputElement>(en.keyInput), { target: { value: 'sk-team' } })
     fireEvent.click(within(card).getByText(en.apply))
-    await waitFor(() => { expect(set).toHaveBeenCalledWith('TEAM_KEY', 'sk-team') })
+    await waitFor(() => { expect(set).toHaveBeenCalledWith('TEAM_KEY', 'sk-team', expect.objectContaining({ ns: 'hub-team', path: [] })) })
     expect(mutate).not.toHaveBeenCalled()
   })
 
@@ -1006,7 +1006,7 @@ describe('ModelsSection', () => {
     const key = screen.getByLabelText<HTMLInputElement>(en.keyInput)
     fireEvent.change(key, { target: { value: '  sk-live  ' } })
     fireEvent.click(screen.getByText(en.apply))
-    await waitFor(() => { expect(set).toHaveBeenCalledWith('DEEPSEEK_API_KEY', 'sk-live') })
+    await waitFor(() => { expect(set).toHaveBeenCalledWith('DEEPSEEK_API_KEY', 'sk-live', expect.objectContaining({ ns: 'llm-deepseek' })) })
     expect(mutate).not.toHaveBeenCalled()
     // The saved key re-loads the join; the settings answer rides the shared
     // mirror, so the reload shows as a directory read rather than a describe.
@@ -1086,7 +1086,7 @@ describe('ModelsSection', () => {
 
     expect(onSubmitCredential).toHaveBeenCalledOnce()
     expect(await screen.findByText(en.onboardingSaving)).toBeTruthy()
-    expect(set).toHaveBeenCalledWith('DEEPSEEK_API_KEY', 'sk-onboarding')
+    expect(set).toHaveBeenCalledWith('DEEPSEEK_API_KEY', 'sk-onboarding', expect.objectContaining({ ns: 'llm-deepseek' }))
     expect(mutate).not.toHaveBeenCalled()
     expect(onClose).not.toHaveBeenCalled()
 
@@ -1198,7 +1198,7 @@ describe('ModelsSection', () => {
     expandRow(1)
     fireEvent.change(screen.getByLabelText(`${en.modelName} 1`), { target: { value: 'Messages Flash' } })
     fireEvent.click(screen.getByText(en.apply))
-    await waitFor(() => { expect(set).toHaveBeenCalledWith('DEEPSEEK_API_KEY', 'sk-messages-test') })
+    await waitFor(() => { expect(set).toHaveBeenCalledWith('DEEPSEEK_API_KEY', 'sk-messages-test', expect.objectContaining({ ns: 'llm-deepseek' })) })
     expect(mutate.mock.calls).toEqual([[
       'llm-deepseek',
       [
@@ -1751,7 +1751,7 @@ describe('ModelsSection', () => {
     fireEvent.click(screen.getByText(en.customized))
     fireEvent.change(screen.getByLabelText(en.baseUrl), { target: { value: 'not-a-url' } })
     fireEvent.click(screen.getByText(en.apply))
-    await screen.findByText(/baseURL/)
+    await screen.findByText(en.customBaseUrlInvalid)
     expect(mutate).not.toHaveBeenCalled()
   })
 
@@ -1799,7 +1799,7 @@ describe('ModelsSection', () => {
       [{ op: 'set', path: ['providers', 'anthropic', 'apiKeyEnv'], value: 'ANTHROPIC_API_KEY' }],
       0,
     ])
-    await waitFor(() => { expect(set).toHaveBeenCalledWith('ANTHROPIC_API_KEY', 'sk-ant') })
+    await waitFor(() => { expect(set).toHaveBeenCalledWith('ANTHROPIC_API_KEY', 'sk-ant', expect.objectContaining({ ns: 'llm-pi-ai' })) })
   })
 
   it('keeps pi-ai provider-native authentication when no key is entered', async () => {
@@ -1856,7 +1856,7 @@ describe('ModelsSection', () => {
     fireEvent.click(screen.getByText(en.apply))
     await waitFor(() => { expect(set).toHaveBeenCalledTimes(2) })
     expect(mutate).toHaveBeenCalledOnce()
-    expect(set).toHaveBeenLastCalledWith('ANTHROPIC_API_KEY', 'sk-ant')
+    expect(set).toHaveBeenLastCalledWith('ANTHROPIC_API_KEY', 'sk-ant', expect.objectContaining({ ns: 'llm-pi-ai' }))
   })
 
   it('switches the add card target and degrades unknown or broken targets loudly', async () => {
@@ -2774,7 +2774,7 @@ it('shows a key the route\'s protocol requires as a hint, and as an error once A
   expect(key.getAttribute('aria-invalid')).toBe('false')
   fireEvent.click(apply)
   await waitFor(() => { expect(closed).toHaveBeenCalledWith(true) })
-  expect(set).toHaveBeenCalledExactlyOnceWith('GEMINI_GATEWAY_API_KEY', 'gemini-key')
+  expect(set).toHaveBeenCalledExactlyOnceWith('GEMINI_GATEWAY_API_KEY', 'gemini-key', expect.objectContaining({ ns: 'llm-pi-ai' }))
   expect(mutate.mock.calls).toEqual([[
     'llm-pi-ai', [{ op: 'set', path: ['providers', 'gemini-gateway', 'apiKeyEnv'], value: 'GEMINI_GATEWAY_API_KEY' }], 0,
   ]])
@@ -2931,7 +2931,7 @@ it.each(['cancel', 'replace'])('keeps authentication unchanged after refused del
     expect(screen.queryByText('credential store locked')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: en.apply }))
     await waitFor(() => { expect(closed).toHaveBeenCalledWith(true) })
-    expect(set).toHaveBeenCalledExactlyOnceWith('GOOGLE_API_KEY', 'new-key')
+    expect(set).toHaveBeenCalledExactlyOnceWith('GOOGLE_API_KEY', 'new-key', expect.objectContaining({ ns: 'llm-pi-ai' }))
   }
   expect(unset).toHaveBeenCalledExactlyOnceWith('GOOGLE_API_KEY')
   expect(mutate).not.toHaveBeenCalled()

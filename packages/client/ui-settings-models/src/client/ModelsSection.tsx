@@ -30,6 +30,7 @@ import type { InjectFace, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-sl
 import type { LlmNativeAuth, SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
 // Type-only: pulls this package's SlotMap merge (the two Models child slots).
 import type {} from './slot-contract.ts'
+import { ConnectionChooser } from './ConnectionChooser.tsx'
 import { CustomProviderCard } from './CustomProviderCard.tsx'
 import { deriveKeyRef, PI_AI_ADAPTER_NS, PI_AI_PROFILE_PATH, protocolChoices, providerUsable, reasoningLevelChoices } from './store.ts'
 import type { ModelsSettingsStore, ProviderRow } from './store.ts'
@@ -302,6 +303,9 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   if (state.status === 'ready' && !hasReadySnapshot) setHasReadySnapshot(true)
   if (state.status === 'error' && hasReadySnapshot) setHasReadySnapshot(false)
   const [editing, setEditing] = useState<EditorTarget | undefined>(undefined)
+  const [connecting, setConnecting] = useState(false)
+  const connect = useCallback(() => { setConnecting(true) }, [])
+  const connected = useCallback(() => { setConnecting(false) }, [])
   const [addOpen, setAddOpen] = useState(false)
   const [addMode, setAddMode] = useState<AddMode>('catalog')
   /** The modes shown since the add card opened; each keeps its panel mounted. */
@@ -474,6 +478,15 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
         <h2 className={styles['title']}>{t('title')}</h2>
         <p className={styles['intro']}>{t('intro')}</p>
       </div>
+      {state.namespaces.has('seek-cli') && state.writable && (
+        <div>
+          <Button variant="outline" onClick={connect}>{t('connectModel')}</Button>
+          {connecting && <ConnectionChooser
+            controller={controller} state={state} schema={schema} operations={operations} t={t}
+            complete={connected}
+          />}
+        </div>
+      )}
       {!state.writable && state.status === 'ready' ? <p className={styles['notice']}>{t('readOnly')}</p> : null}
       {savedIdentity === undefined
         ? null

@@ -468,7 +468,7 @@ describe('viewer page startup contract', () => {
   it('keeps the owner’s own surfaces refused and out of the reader’s snapshot', async () => {
     const { decide, grants } = await fixture()
     const ownerOnly = ['account/watch', 'account/getNotifications', 'account/getNotificationContent', 'account/reportNotificationEvent',
-      'settings/describe',
+      'settings/describe', 'llm/discoverModels',
       'credentials/describe', 'pluginManager/listPlugins', 'schedule/catalog', 'schedule/create',
       'schedule/deliveryLimits', 'schedule/deleteInactive', 'schedule/edit', 'schedule/history',
       'schedule/list', 'schedule/run', 'schedule/view', 'agentTeams/setEnabled'] as const

@@ -1,5 +1,5 @@
 ---
-description: "Models settings and product-onboarding plugin for the dsh web client: provider rows, API-key management, model lists, and the DeepSeek first-run dialogs."
+description: "Manage model connections in Seek and choose a model on first launch."
 kind: "package-reference"
 ---
 
@@ -11,7 +11,7 @@ Desktop and Web interactions follow the [product analytics policy](../product-an
 
 ## Summary
 
-`dsh-client-ui-settings-models` is the Models settings page of the dsh web client: users configure API keys (stored write-only under the profile's credential reference), edit each provider's model list, and hand-declare custom pi-ai routes, with provider rows and one editor card at a time. The page joins the provider directory, the settings document, and the credential descriptions into one shared snapshot, so a row's state stays consistent across all three. It also walks first-run users through two ordered dialogs — a versioned preview notice and the conditional official-DeepSeek credential step.
+Web and Desktop share the Models page. Connect an installed Codex CLI, choose a catalog provider or declare a custom API. Credentials use the credential service. Settings store only references.
 
 ## Table of Contents
 
@@ -39,7 +39,7 @@ A provider with a stored catalog error remains visible with its diagnostic and e
 
 After Apply closes an editor, its saved status appears when the current provider, settings, and credential snapshot is ready. Opening any row's editor, adding a provider, and opening a removal confirmation wait for that refresh. A newly opened Models section, or one retrying after a page-load failure, waits for a ready snapshot before mounting editors. A background refresh preserves an open draft while its editor remains mounted; a failed page load or provider removal can close it.
 
-Host configuration `credentialOnboarding` defaults to `true`. The Electron preload marker suppresses automatic credential onboarding and the Web welcome notice; Models settings and explicit API-key editing remain available. The [account plugin](../ui-settings-account/README.md#desktop-onboarding) owns the Desktop introduction. Other native shells can disable only the credential step with `credentialOnboarding: false`. The field is volatile and reaches the browser through the plugin's [synced Config](../modules/README.md#synced-plugin-configuration): a change decides whether a credential step that has not mounted yet opens on its own, while a step that already mounted keeps its decision, so an open step stays open. A browser that receives no value uses `true`. The field is configuration, not a durable completion marker.
+With `credentialOnboarding` enabled and `seek-cli` present, Web and Desktop offer setup when the exact default provider and model are unavailable. **Set up later** persists for that profile. Reopen **Settings → Models → Connect a model** to reconnect. An interrupted Codex selection resumes at model confirmation. Confirmation checks the displayed provider and default revisions. A failed key save can be retried while the stored provider is unchanged.
 
 ### API keys
 
@@ -91,6 +91,8 @@ The Models page includes **DeepSeek Account** (`deepseek-account`, **DeepSeek �
 
 Onboarding groups its title and explanation closely, then separates credential fields and the action row with larger gaps.
 
+The first key save and every retry use the same saved provider revision and redacted profile. A custom provider must also return the requested endpoint and key reference. If another edit wins, reopen the provider and verify its address before saving a key.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 
@@ -113,7 +115,7 @@ Concurrent `ModelsSettingsStore.load()` callers resolve after the current refres
 
 ### Onboarding coordinator
 
-The notice step owns its exact copy in `src/client/locales.ts` and its acknowledgement version in `src/onboarding-copy.ts`. Authenticated browsers compare and write `ui-settings-general.welcomeNoticeVersion` through the shared configuration form; only an explicit Continue records the current version, and an unavailable namespace or a refused write leaves the notice unacknowledged. Users who acknowledged an earlier version see the current notice again. The DeepSeek step targets `deepseek-official` in `llm-deepseek` and renders the existing `ProviderEditor` in credential-only mode inside the shared onboarding modal; `credentials.set` stays the only secret write, and no provider settings are changed.
+The `seek-cli` namespace selects the shared connection screen in place of the Web preview notice and standalone Desktop login. Profiles without it retain the preview and DeepSeek credential editor.
 
 </details>
 

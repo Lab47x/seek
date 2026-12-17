@@ -83,9 +83,9 @@ export const inject = [
  */
 export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): void {
   const nativeShell = 'dshDesktop' in globalThis
-  // Whether the official-DeepSeek step opens on its own; the native shell owns its own onboarding.
+  // Both shells use the same Host settings and model readiness.
   const automatic: ObservableSnapshot<boolean> = {
-    getSnapshot: () => !nativeShell && (config.credentialOnboarding.get() ?? ABSENT_CREDENTIAL_ONBOARDING),
+    getSnapshot: () => config.credentialOnboarding.get() ?? ABSENT_CREDENTIAL_ONBOARDING,
     subscribe: listener => config.credentialOnboarding.subscribe(listener),
   }
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-settings-models: copy dictionaries')
@@ -115,6 +115,11 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
   })
   const welcomeController = new WelcomeNoticeStore(ctx.configForms.get<Record<string, unknown>>(WELCOME_NOTICE_SETTINGS_NAMESPACE))
   const welcomeInjected = (): WelcomeNoticeInjected => ({
+    sharedSetup: async () => {
+      const face = ctx.configForms.describe()
+      await face.ensure()
+      return face.getSnapshot().view?.namespaces.some(item => item.ns === 'seek-cli') === true
+    },
     controller: welcomeController,
     hooks: { welcome: welcomeController.store },
     t,

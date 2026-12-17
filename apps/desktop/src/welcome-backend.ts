@@ -6,6 +6,7 @@ import { desktopAccountBackend, type DesktopAccountBackend } from './account-bac
 
 /** Metadata needed before the native entry or workspace becomes visible. */
 export interface WelcomeState {
+  readonly workspaceSetup?: boolean
   readonly loggedIn: boolean
   readonly hasApiKey: boolean
   readonly writable: boolean
@@ -122,6 +123,7 @@ export function connectDesktopWelcome(
     }
     if (ref !== undefined && !record(states[ref])) throw new Error('desktop welcome: missing credential metadata')
     return {
+      ...namespaces.some((item: unknown) => record(item) && item.ns === 'seek-cli') ? { workspaceSetup: true } : {},
       loggedIn: (await account.state()).status === 'credential-stored',
       hasApiKey: Object.values(states).some(value => record(value) && value.configured === true),
       writable: ref !== undefined && record(states[ref]) && states[ref].writable === true,

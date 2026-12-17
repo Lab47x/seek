@@ -12,6 +12,8 @@
 
 `update` 合并提交的字段。`replace` 先将即时字段重置为继承配置，再应用提交的字段。`mutate` 操作独立路径，保留客户端响应中未包含的秘密值。每次写入都会验证完整 Config，并在持久化前拒绝过期修订号。
 
+依赖设置的写入可用 `withSnapshot` 在与编辑操作相同的 profile、home 和热重载锁内检查修订号及指定路径的脱敏值。保存提供方密钥时，这些锁会一直持有到凭据写入结束。
+
 `settings/document-updated` 在 Loader 配置变化后使表单描述符失效。这是 UI 通知；消费者仅在需要刷新注册信息时使用 `loader/volatile-update`。
 
 ## 模型目录
@@ -34,8 +36,8 @@ Global model selection API over the LLM registry and the configured Agent defaul
 
 ```ts cordis-catalog
 /**
- * Make the default an account model after login when no provider API key is configured.
- * A saved default naming a listed account model is retained with its reasoning effort.
+ * Initialize the inherited first-run default after login when no provider key is configured.
+ * A saved route, including an unavailable one, requires explicit replacement.
  * @returns after saving the first available model or retaining the existing default.
  */
 @Remote async initializeDefaultModel(): Promise<void>
@@ -93,8 +95,17 @@ async replace(ns: string, section: object, expectedRevision?: number): Promise<v
  * @param ns Profile entry id.
  * @param ops Ordered form edits.
  * @param expectedRevision Revision returned by describe.
+ * @param dependency Additional namespace revision required by the edits, checked under the same editor lock.
  */
-async mutate(ns: string, ops: readonly SettingsPathOp[], expectedRevision?: number): Promise<void>
+async mutate( ns: string, ops: readonly SettingsPathOp[], expectedRevision?: number, dependency?: { ns: string; revision: number }, ): Promise<void>
+
+/**
+ * Run a dependent write only while a redacted settings snapshot is current.
+ * @param guard - Namespace revision and JSON of the selected effective value. The value also detects revision reuse after restart.
+ * @param run - One operation under the editor locks. It must not edit settings. Its rejection propagates.
+ * @throws SettingsConflictError if the namespace or the selected value changed.
+ */
+async withSnapshot( guard: { ns: string; revision: number; path: readonly string[]; snapshot: string }, run: () => Promise<void>, ): Promise<void>
 ```
 
 Source: [`packages/settings/settings/src/index.ts`](../../packages/settings/settings/src/index.ts)
@@ -141,10 +152,11 @@ Host service backing the generated `ctx.remote.settings` namespace. Every remote
  * @param ns - namespace key to write.
  * @param ops - the edits to apply, in order.
  * @param expectedRevision - revision the caller read; `undefined` writes unconditionally.
+ * @param dependency - optional namespace revision this edit also relies on.
  * @returns the namespace's redacted view after the write.
  * @throws RemoteError when the request is invalid, no provider is mounted, or the provider refuses the write.
  */
-@Remote async mutate( ns: string, ops: SettingsPathOpView[], expectedRevision: number | undefined, ): Promise<SettingsNamespaceView>
+@Remote async mutate( ns: string, ops: SettingsPathOpView[], expectedRevision: number | undefined, dependency?: { ns: string; revision: number }, ): Promise<SettingsNamespaceView>
 
 /**
  * Materialize the provider-owned settings document and open it in a native text editor.

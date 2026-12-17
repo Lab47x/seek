@@ -25,6 +25,8 @@ English | [中文](README.zh.md)
 <a id="use-this-package"></a>
 ## Use this package
 
+The `@deepseek-ai/dsh-llm-pi-ai/cli` entry supplies `seek-cli`. Passive discovery checks managed Host paths without launching software. Set `SEEK_CLI_ONLY=codex` to restrict discovery or `SEEK_CODEX_PATH` to a trusted absolute path outside the project. Sign in with `codex login` and confirm the Host installation and model in Settings. Seek rechecks the installation before each launch. A deployment with `enabled: true` and no saved installation requires a single candidate. Seek requests read-only ephemeral threads and handles tools itself. Model metadata overrides the `contextWindow` estimate of 128,000 tokens. Codex rejects explicit `maxTokens`, `temperature` and `stop` before dispatch. Interrupted turns preserve observed usage as partial. Configure `discoveryTimeoutMs`, `requestTimeoutMs` and `graceMs` per deployment.
+
 Mount this plugin when a composition routes model requests through pi-ai's provider catalogs or through gateways that pi-ai's installed catalog does not describe. The `providers` dictionary configures the routes of the row itself: each key is the provider route name a request selects with `GenerateOptions.provider`. A composition layer that adds a route without restating that dictionary writes a [provider row](#add-a-route-from-another-composition-layer) instead.
 
 The adapter accepts the LLM service's [request-only user inputs](../llm/README.md#use-this-package) alongside durable history. User identity and attribution do not enter pi-ai content; assistant replay metadata and tool-call correlation remain attached to durable messages.

@@ -9,6 +9,9 @@
   ],
   "references": [
     {
+      "path": "../../core/agent"
+    },
+    {
       "path": "../../util/launch-environment"
     },
     {
@@ -52,6 +55,9 @@
     },
     {
       "path": "../../boot/app-boot"
+    },
+    {
+      "path": "../../subprocess/subprocess"
     }
   ]
 }
