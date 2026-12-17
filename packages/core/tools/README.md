@@ -25,6 +25,8 @@ Use `dsh-tools` to expose typed capabilities to models, validate calls, enforce 
 <a id="use-this-package"></a>
 ## Use this package
 
+Direct batches reject empty or repeated call IDs before scheduling. A failure with `haltBatch` drains running tools and pairs skipped calls with results. Only tools that route every effect through another guarded call may declare `delegatesEffects`.
+
 `ctx.tools.execute()` runs a complete raw call batch against the entries of the Agent's selected root registry; every call record carries the `definition` it resolved. `agent` is absent for standalone service calls; `log` is absent for programmatic calls outside a model step, including initialization hooks. An Agent without `log` still supplies tool scope but does not produce root call/result events.
 
 Mount `dsh-tools` and one root registry wherever agents call tools: `ctx.tools` routes every registration to the root the scope selects. Registering a tool is enough to make it visible: the root declares it to the model directly or binds it in programs. Describe a tool to the model in its description and parameter descriptions.
@@ -92,7 +94,7 @@ A provider whose tool depends on Agent state includes an `AgentToolRegistry` (ex
 
 ### Enforce policy on calls
 
-`ctx.tools.guard(guard)` registers a monotonic synchronous guard after the extensible `tools/pre-execute` waterfall: a returned reason denies the call, and no later listener can turn that denial back into permission. The pipeline's events give plugins more control — `tools/pre-execute` decides allow/deny/ask, `tools/execute` wraps dispatch for timeout or retry, `tools/post-execute` inspects or replaces the result, and `tools/result` observes the frozen final outcome.
+`ctx.tools.guard(guard)` registers a monotonic synchronous guard after the extensible `tools/pre-execute` waterfall: a returned reason denies the call, and no later listener can turn that denial back into permission. The pipeline's events give plugins more control — `tools/pre-execute` decides allow/deny/ask, `tools/execute` wraps dispatch for timeout or retry, `tools/post-execute` inspects or replaces the result, and `tools/result` observes the frozen final outcome. Pass `{ recheck: true }` to an idempotent guard to also check before asking for approval and just before executing the body. Plan mode uses this option to enforce the host-only `planSafe` declaration. Each root execution carries its submitted `batchSize` for shared result budgets.
 
 A tool’s `projectContent` installs execution-prepared content before post-execute policies. Policies may still replace or block it; `finalizeContent` remains the final content transform after those policies.
 

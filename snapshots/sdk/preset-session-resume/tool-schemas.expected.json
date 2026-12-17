@@ -107,15 +107,11 @@
           },
           "timeoutMs": {
             "type": "number",
-            "description": "Timeout in milliseconds. The executor applies its configured default and cap; on expiry the command moves to the background as a job instead of being killed."
+            "description": "Timeout in milliseconds. The executor applies its configured default and cap, and kills the command on expiry."
           },
           "workdir": {
             "type": "string",
             "description": "Working directory for this command. Defaults to the session workspace; a relative path is resolved against it."
-          },
-          "run_in_background": {
-            "type": "boolean",
-            "description": "Run in the background and return a job id immediately (collect with job_output, stop with job_kill). No timeout applies."
           },
           "sandbox_permissions": {
             "type": "string",
@@ -1079,15 +1075,11 @@
             },
             "timeoutMs": {
               "type": "number",
-              "description": "Timeout in milliseconds. The executor applies its configured default and cap; on expiry the command moves to the background as a job instead of being killed."
+              "description": "Timeout in milliseconds. The executor applies its configured default and cap, and kills the command on expiry."
             },
             "workdir": {
               "type": "string",
               "description": "Working directory for this command. Defaults to the session workspace; a relative path is resolved against it."
-            },
-            "run_in_background": {
-              "type": "boolean",
-              "description": "Run in the background and return a job id immediately (collect with job_output, stop with job_kill). No timeout applies."
             },
             "sandbox_permissions": {
               "type": "string",

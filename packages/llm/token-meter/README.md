@@ -25,7 +25,9 @@ Use `ctx.tokenMeter` to estimate a session's current request and context pressur
 <a id="use-this-package"></a>
 ## Use this package
 
-Mount this plugin when a consumer needs token or context pressure for compaction decisions, occupancy displays, or telemetry. The estimator has no settings and adds no model-visible surface; model capacity belongs to the adapter that owns the exact provider/model route and is available through `ctx.llm.resolveModelInfo().context`.
+Each claimed user message identifies one allowance across retries. The host measures elapsed time monotonically during a run, including approval waits. An interrupted attempt needs review before new spending. Only an explicit continuation can request an extension from the lead. A failed settlement preserves the tool outcome and pauses the batch. A reported total can settle token usage even when the cache split is unknown. Pricing requires complete counters. The worker view excludes inherited tokens and shows them separately. The lead prefix is an estimate. Each cut starts a new five-call lead window.
+
+Mount this plugin when a consumer needs token or context pressure for compaction decisions, occupancy displays, or telemetry. The estimator adds no model-visible content. Model capacity belongs to the adapter that owns the exact provider/model route and is available through `ctx.llm.resolveModelInfo().context`.
 
 ### When to choose it
 
@@ -33,7 +35,7 @@ Choose it when several plugins should agree on one replay-based measurement — 
 
 ### Measuring pressure
 
-`ctx.tokenMeter` exposes two operations. `measure(session, requestHeader?)` returns a detached, deeply immutable snapshot at one consumed-log revision: `totalTokens` is request-and-response pressure, and `surfaceTokens` is the surface-only route-priced total equal to the sum of `nodes[].tokens`. An optional `requestHeader` override selects the priced route and pressure fields; the node set still describes the current session. `estimateMessage(message)` prices one message with the fixed heuristic. Every call clones the positional surface nodes, so measurement is O(surface).
+`ctx.tokenMeter` can price the logged session or a proposed request. Use `estimateRequest(messages, header)` to include tool declarations before dispatch. `measure(session, requestHeader?)` returns a detached, deeply immutable snapshot at one consumed-log revision: `totalTokens` is request-and-response pressure, and `surfaceTokens` is the surface-only route-priced total equal to the sum of `nodes[].tokens`. An optional `requestHeader` override selects the priced route and pressure fields; the node set still describes the current session. `estimateMessage(message)` prices one message with the fixed heuristic. Every call clones the positional surface nodes, so measurement is O(surface).
 
 ```text
 const { totalTokens, surfaceTokens, nodes } = ctx.tokenMeter.measure(session)
@@ -46,7 +48,7 @@ The measurement anchor includes the priced surface immediately before the succes
 
 ### Session projections
 
-Token-meter registers three client-view projection units and one host-only unit through its required `ctx.sessionProjections` service. Host consumers call `ctx.tokenMeter.contextPressure(session)` to read the latest provider-reported prompt size and route capacity synchronously; the registration handle stays private. `tokenUsage` carries the complete durable log's `uncachedInputTokens`, `outputTokens`, `cacheReadTokens`, and `cacheWriteTokens`. A final assistant-message sample replaces streaming usage from the same attempt; `llm/retry-started` ends that replacement scope, so a retry in the same step contributes another billed attempt. `contextPressure` carries optional `pressureTokens` (the newest provider-reported prompt size), optional `projectedTokens` (what the next request's prompt would cost), and optional `contextWindow` from the newest `request/context` record. `contextBreakdown` carries heuristic `systemTokens`, `toolsTokens`, and `messageTokens` — the context's composition, not its provider-billed size. Unloading the plugin removes all four keys. The host-only `tokenMeasurement` state saves header references, the open step, and the latest successful call's usage and output price. It contains no message arrays, tool schemas, attachment data, or price caches. Invalid measurement history records only its first failed position; unrelated projection updates and checkpoints continue. `measure()` reports the original error at that event, before committing prices or advancing its cursor. State version 2 discards older measurement rows and rebuilds from the journal.
+Token-meter registers three client-view projection units and one host-only unit through its required `ctx.sessionProjections` service. Host consumers call `ctx.tokenMeter.contextPressure(session)` to read the latest provider-reported prompt size and route capacity synchronously; the registration handle stays private. `tokenUsage` carries the complete durable log's `uncachedInputTokens`, `outputTokens`, `cacheReadTokens`, and `cacheWriteTokens`. A final assistant-message sample replaces streaming usage from the same attempt; `llm/retry-started` ends that replacement scope, so a retry in the same step contributes another billed attempt. `contextPressure` carries optional `pressureTokens` (the newest provider-reported prompt size), optional `projectedTokens` (what the next request's prompt would cost), and optional `contextWindow` from the newest `request/context` record. `contextBreakdown` carries heuristic `systemTokens`, `toolsTokens`, and `messageTokens` — the context's composition, not its provider-billed size. An optional `unclassifiedTokens` field preserves any positive gap between the reported total and the classified buckets. Context repair starts a new replacement scope even within a step. The host-only `tokenMeasurement` state saves header references, the open step, and the latest successful call's usage and output price. It contains no message arrays, tool schemas, attachment data, or price caches. Invalid measurement history records only its first failed position; unrelated projection updates and checkpoints continue. `measure()` reports the original error at that event, before committing prices or advancing its cursor. State version 2 discards older measurement rows and rebuilds from the journal.
 
 Image offload reprices existing node identities while preserving prior usage anchors. The fixed reference heuristic excludes `offloaded` metadata, so an offload decision does not change `contextBreakdown` or the scalar heuristic total; route-aware measurement replaces the selected visual prices with placeholder text.
 
@@ -61,7 +63,11 @@ Image offload reprices existing node identities while preserving prior usage anc
 - name: '@deepseek-ai/dsh-compaction-basic'
 ```
 
-Both plugins have usable defaults. The meter consumes only the optional `llm` service, and only to resolve route-declared request-image pricing; compaction remains optional. A deployment configures capacity and image pricing on its LLM adapter and compaction policy on `dsh-compaction-basic`.
+With `taskBudget` configured, the meter also requires a session store at dispatch. It writes a `task/usage` reservation and settlement to the root session and exposes a separate `taskUsage` projection. A claimed human request starts a task. Steering, automatic recovery, summaries and in-process workers draw from that allowance. Forked history adds no charges. New session records require a reader that understands `task/usage`.
+
+Set `maxCalls`, `maxTools` or `maxDurationMs` to limit admission. Elapsed time is checked before each dispatch. `reserveCalls` keeps the last model calls for the lead. `maxTokens` reserves the entire declared model window. `maxCostUsd` additionally requires matching `rates` entries with `provider`, `model`, `version` and per-million USD amounts for `input`, `read`, `write` and `output`. Unknown charges hold their reservation. The upper bound depends on the adapter honoring its advertised window.
+
+The ledger retains segment lengths and the first prefix change. Keyed digests remain in memory. Only provider counters can demonstrate a cache read. Summary, retry, worker and post-compaction totals overlap. Do not add them to the task total.
 
 ### Reading the numbers
 

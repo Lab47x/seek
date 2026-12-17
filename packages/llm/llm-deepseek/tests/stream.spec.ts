@@ -6,6 +6,17 @@ import { providerError } from '../src/transport.ts'
 import { assemble, chunks, end, events, MODEL, sse, start, textEvents } from './helpers.ts'
 
 describe('Messages stream', () => {
+  it('preserves observed billing as a lower bound before a premature close', async () => {
+    const stream = translate(events([{ ...start, message: { usage: { input_tokens: 10, output_tokens: 5 } } }]), MODEL)
+    expect((await stream.next()).value).toEqual({ type: 'usage', usage: { inputTokens: 10, outputTokens: 5, partial: true } })
+    await expect(stream.next()).rejects.toMatchObject({ code: 'STREAM_CLOSED' })
+  })
+
+  it('keeps absent provider fields distinct from measured zero', async () => {
+    const result = await chunks(translate(events([{ ...start, message: { usage: {} } }, ...textEvents.slice(1, 4), ...end()]), MODEL))
+    expect(result.at(-2)).toEqual({ type: 'usage', usage: { inputTokens: 0, outputTokens: 5, partial: true } })
+  })
+
   it('streams text already present in the starting block', async () => {
     const result = await chunks(translate(events([start, { ...textEvents[1], content_block: { type: 'text', text: 'initial' } }, textEvents[3]!, ...end()]), MODEL))
     expect(result).toContainEqual({ type: 'text-delta', index: 0, text: 'initial' })
@@ -39,11 +50,28 @@ describe('Messages stream', () => {
     expect(result.at(-1)).toMatchObject({ reason: { kind: 'stop' } })
   })
 
+  it.each(['EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS'])('preserves one settlement on %s', async (code) => {
+    const invalidTool = [
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'a', name: 'read', input: {} } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '[' } },
+      { type: 'content_block_stop', index: 0 },
+    ]
+    const tail = code === 'EMPTY_RESPONSE' ? end('end_turn') : [...invalidTool, ...end('tool_use')]
+    const samples: unknown[] = []
+    const consume = async () => {
+      for await (const chunk of translate(events([start, ...tail]), MODEL)) {
+        if (chunk.type === 'usage') samples.push(chunk.usage)
+      }
+    }
+    await expect(consume()).rejects.toMatchObject({ code })
+    expect(samples).toEqual([{ inputTokens: 12, outputTokens: 5, partial: true }])
+  })
+
   it('reports billed usage, then fails a refused response with CONTENT_REFUSED', async () => {
     const output: unknown[] = []
     const consume = async () => { for await (const chunk of translate(events([...textEvents.slice(0, 4), ...end('refusal')]), MODEL)) output.push(chunk) }
     await expect(consume()).rejects.toMatchObject({ code: 'CONTENT_REFUSED' })
-    expect(output.at(-1)).toEqual({ type: 'usage', usage: { inputTokens: 12, outputTokens: 5, totalTokens: 17 } })
+    expect(output.at(-1)).toEqual({ type: 'usage', usage: { inputTokens: 12, outputTokens: 5, partial: true } })
     const blocked = { type: 'message_delta', delta: { stop_reason: 'refusal', stop_details: { type: 'refusal', explanation: 'blocked: messages.1.content.0' } } }
     await expect(chunks(translate(events([start, blocked, { type: 'message_stop' }]), MODEL)))
       .rejects.toMatchObject({ code: 'CONTENT_REFUSED', message: expect.stringContaining('blocked: messages.1.content.0') as string })

@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-17-task-usage.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-17-task-usage.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-17-task-usage:
+  en: ca48498217488de6
+  zh: 80e8348a56d2137f
+/2026-12-17-task-usage/summary:
+  en: 6623bff375ca02f0
+  zh: 113e941b27257e3a
+/2026-12-17-task-usage/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-17-task-usage/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-17-task-usage/compatibility:
+  en: 4c3262649f6766b5
+  zh: a004d79aacb04200
+/2026-12-17-task-usage/verification:
+  en: d012e1ff4b6c9385
+  zh: f727c61393eb3d5f
+/2026-12-17-task-usage/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

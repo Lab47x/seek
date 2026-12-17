@@ -4,6 +4,8 @@
  * @module @deepseek-ai/dsh-token-meter/projection
  */
 
+import type { TaskUsageProjection } from './task-projection.ts'
+export type { TaskUsageProjection } from './task-projection.ts'
 import type { SessionProjectionSummaryExcluded } from '@deepseek-ai/dsh-session-projection/types'
 
 /**
@@ -17,6 +19,8 @@ export interface TokenUsageProjection {
   outputTokens: number
   cacheReadTokens: number
   cacheWriteTokens: number
+  /** Provider total above the classified buckets, when present. */
+  unclassifiedTokens?: number | undefined
 }
 
 /**
@@ -71,6 +75,7 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionMap {
     /** Provider-reported usage accumulated across the complete durable log. */
     tokenUsage: TokenUsageProjection
+    taskUsage: SessionProjectionSummaryExcluded<TaskUsageProjection>
     /** Newest request pressure paired with the newest known route capacity. */
     contextPressure: SessionProjectionSummaryExcluded<ContextPressureProjection>
     /** Heuristic system/tools/message composition of the next request. */

@@ -23,7 +23,7 @@ const PLAN_CONFIG = { section: 'Test plan mode instructions.' }
 /**
  * Full-loop integration: a scripted mock model drives the REAL plan-mode plugin
  * through the agent loop — the pending-intent flush at the step boundary, the
- * assembly the soft layer shapes (the exit tool + mode section), and the
+ * assembly plan mode contributes (the exit tool + mode section), and the
  * `system/message` surface node every prompt transition replaces.
  * Only the model is mocked; the loop, the session log, and the plugin are
  * real.
@@ -97,7 +97,7 @@ function findEvent<T extends SessionEvent['type']>(
 }
 
 describe('plan mode through the agent loop', () => {
-  it('a pre-turn set() makes the FIRST header plan-shaped, and a non-shell call is guidance-constrained only', async () => {
+  it('retains the full tool catalog but refuses writes in plan mode', async () => {
     const adapter = new MockAdapter([
       toolCallResponse('call-1', 'write', {}, 'Writing during plan.'),
       textResponse('Noted in the plan.'),
@@ -123,11 +123,9 @@ describe('plan mode through the agent loop', () => {
     expect(agent.session.surface.nodes[0]).toBe(systemNode.seq)
     expect(systemText(agent)).toContain('plan mode')
 
-    // No tool gate: the write RUNS — plan restrains by the section's
-    // guidance alone (enforcement lives on the independent sandbox/approval
-    // axes). The mode itself stays plan throughout.
     const result = findEvent(log, 'tool/result')
-    expect(result.data.message.isError).toBe(false)
+    expect(result.data.message.isError).toBe(true)
+    expect(result.data.message.content.find(block => block.type === 'text')?.text).toContain('Plan mode is read-only')
     expect(planActive(ctx, agent)).toBe(true)
     expect(log.filter(event => event.type === 'user/message').filter(event => event.data.source.kind === 'plan-mode')
       .map(event => event.data.content)).toEqual([

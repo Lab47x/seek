@@ -36,6 +36,9 @@
       "path": "../../fs/fs"
     },
     {
+      "path": "../../interaction/user-approval"
+    },
+    {
       "path": "../../session/working-directory"
     }
   ]

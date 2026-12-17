@@ -25,6 +25,8 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
+直接批次在调度前拒绝空的或重复的调用 ID。带有 `haltBatch` 的失败会等待正在运行的工具完成，并为跳过的调用补齐结果。只有全部副作用都经另一次受保护调用执行的工具才可声明 `delegatesEffects`。
+
 `ctx.tools.execute()` 针对 Agent 选中的根注册表的条目运行完整的原始调用批次；每条调用记录都携带其解析出的 `definition`。独立服务调用没有 `agent`；模型步骤之外的程序调用（包括初始化钩子）没有 `log`。没有 `log` 的 Agent 仍提供工具作用域，但不会产生根调用／结果事件。
 
 在任何 agent 调用工具的地方挂载 `dsh-tools` 和一个根注册表：`ctx.tools` 把每个注册送达作用域选中的根注册表。注册一个工具就足以让它可见：根注册表会把它直接声明给模型，或在程序中绑定它。用工具的描述与参数描述向模型说明该工具。
@@ -93,7 +95,7 @@ ctx.tools.register(defineTool({
 
 ### 对调用实施策略
 
-`ctx.tools.guard(guard)` 在可扩展的 `tools/pre-execute` waterfall（瀑布式事件）之后注册单调同步守卫：返回的理由会拒绝调用，后续监听器无法把该拒绝重新变为允许。流水线事件给插件更多控制——`tools/pre-execute` 决定允许／拒绝／询问，`tools/execute` 为超时或重试包装分发，`tools/post-execute` 检查或替换结果，`tools/result` 观测冻结的最终结果。
+`ctx.tools.guard(guard)` 在可扩展的 `tools/pre-execute` waterfall（瀑布式事件）之后注册单调同步守卫：返回的理由会拒绝调用，后续监听器无法把该拒绝重新变为允许。流水线事件给插件更多控制——`tools/pre-execute` 决定允许／拒绝／询问，`tools/execute` 为超时或重试包装分发，`tools/post-execute` 检查或替换结果，`tools/result` 观测冻结的最终结果。 幂等守卫可传入 `{ recheck: true }`，在请求审批前和即将执行工具主体时再次检查。计划模式借此强制实施仅宿主可见的 `planSafe` 声明。各根调用携带提交时的 `batchSize`，用于共享结果预算。
 
 工具的 `projectContent` 在执行后策略之前安装执行期间准备的图文内容。策略仍可替换或阻止这些内容；`finalizeContent` 保留为策略之后的最终内容处理。
 

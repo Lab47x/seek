@@ -99,7 +99,7 @@ interface RootSelection {
 }
 
 class GuardLayer {
-  readonly guards = new AnonymousEntries<ToolGuard>()
+  readonly guards = new AnonymousEntries<{ guard: ToolGuard; recheck: boolean }>()
   isEmpty(): boolean { return this.guards.isEmpty() }
 }
 
@@ -578,21 +578,25 @@ export class ToolsService extends Service implements ToolRegistry {
   /**
    * Register a monotonic denial in the calling scope.
    * @param guard - evaluated after extensible pre-execute policy by the shared pipeline.
+   * @param options - recheck idempotent guards before asking for approval and immediately before entering the tool body.
    * @returns the effect disposer that removes this guard.
    */
-  guard(guard: ToolGuard): () => void {
-    return this.guards.effect(this.ctx, layer => layer.guards.append(guard), { label: 'tools.guard()' })
+  guard(guard: ToolGuard, options?: { recheck: true }): () => void {
+    const registration = { guard, recheck: options?.recheck === true }
+    return this.guards.effect(this.ctx, layer => layer.guards.append(registration), { label: 'tools.guard()' })
   }
 
   /**
    * Check global and inherited guards after pre-execute policy and approval resolve.
    * @param exec - invocation whose guards are checked before dispatch.
+   * @param recheck - limit this extra check to guards that opt into repeated evaluation.
    * @returns the first denial with its optional structured identity, or undefined when no guard denies.
    */
-  checkGuards(exec: ToolExecution): ToolGuardDenial | undefined {
+  checkGuards(exec: ToolExecution, recheck: boolean = false): ToolGuardDenial | undefined {
     for (const layer of [this.guards.global, ...this.guards.chainLayers(exec.agent)]) {
-      for (const guard of layer.guards.values()) {
-        const denial = guard(exec)
+      for (const registration of layer.guards.values()) {
+        if (recheck && !registration.recheck) continue
+        const denial = registration.guard(exec)
         if (denial !== undefined) return typeof denial === 'string' ? { reason: denial } : denial
       }
     }

@@ -5559,8 +5559,11 @@ export interface Config {
 - `source`: [`packages/llm/token-meter/src/types.ts`](../packages/llm/token-meter/src/types.ts)
 
 ```ts config-catalog
-/** Token-meter plugin configuration; the fixed estimator has no settings. */
-export type TokenMeterConfig = Record<string, never>
+/** Optional coding-task controls, independent of the fixed estimator. */
+export interface TokenMeterConfig {
+  /** Enable a shared task ledger and optional admission limits. */
+  taskBudget?: import('./task-budget.ts').TaskBudget
+}
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-token-meter -->
 
@@ -6630,6 +6633,8 @@ export interface Config {
 ```ts config-catalog
 /** Snapshot, capture, and comparison bounds. Invalid values fail plugin load. */
 export interface Config {
+  /** Require a fresh root decision for each tool with possible side effects. */
+  askBeforeEffects?: boolean
   /** Milliseconds one git command may run before the turn's record is abandoned. */
   timeoutMs: number
   /** Bytes of git output retained per command; a larger diff listing abandons the record. */

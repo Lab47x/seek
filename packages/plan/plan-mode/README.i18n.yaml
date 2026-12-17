@@ -9,17 +9,17 @@
   en: bec45b226b0c8de7
   zh: 4058bc63ef4cf091
 /deepseek-ai-dsh-plan-mode/summary:
-  en: def14e1297455361
-  zh: 3208d09bbb0edc3c
+  en: 2f4712b21c5c64aa
+  zh: 435e2868afd54a67
 /deepseek-ai-dsh-plan-mode/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
 /deepseek-ai-dsh-plan-mode/use-this-package:
-  en: 97a276da34bf0e32
-  zh: 8d13a8c5ef1436d7
+  en: 8e66acc22fe37470
+  zh: c6ba3d4bde4443f8
 /deepseek-ai-dsh-plan-mode/use-this-package/when-to-choose-it:
-  en: a239fa47a3039164
-  zh: 1181872cdf846357
+  en: 735010e3b98135b3
+  zh: 64c9f5747f30cd60
 /deepseek-ai-dsh-plan-mode/use-this-package/minimal-configuration:
   en: 47142179e29be7f1
   zh: b80eabbaa1c9f591
@@ -36,8 +36,8 @@
   en: 16370ef642feec6a
   zh: 72aab8cf7795472e
 /deepseek-ai-dsh-plan-mode/understand-the-implementation/design-philosophy:
-  en: 0acc88b042a99380
-  zh: e4cf66b77f2fc7ae
+  en: 1fb76fe16fd43a3c
+  zh: 3169de82fa6b8c4d
 /deepseek-ai-dsh-plan-mode/understand-the-implementation/durable-state-and-step-boundary-appends:
   en: 24166a02b6e81553
   zh: 24313c2153c9a6a6
@@ -99,8 +99,8 @@
   en: a9eb70ad541fcfd7
   zh: 9c06d39341fc52b1
 /deepseek-ai-dsh-plan-mode/known-limitations-and-deferred-work:
-  en: fbcbb96ff2b1773b
-  zh: 57fcd1232879c3ee
+  en: 528820296bd3269a
+  zh: b5402d89ebe88b69
 /deepseek-ai-dsh-plan-mode/known-limitations-and-deferred-work/dev-note:
   en: 7de02cd33a767bd6
   zh: d9e54003f230f725

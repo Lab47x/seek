@@ -9,6 +9,12 @@
   ],
   "references": [
     {
+      "path": "../../interaction/user-approval"
+    },
+    {
+      "path": "../../core/tools"
+    },
+    {
       "path": "../../../vendor/cosmokit"
     },
     {

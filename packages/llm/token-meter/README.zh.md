@@ -25,7 +25,9 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
-当消费方需要为压缩决策、占用显示或遥测获取 token 或上下文压力时挂载本插件。估算器没有任何配置，也不添加模型可见表面；模型容量属于拥有精确提供方／模型路由的适配器，可通过 `ctx.llm.resolveModelInfo().context` 获取。
+每条领取的用户消息在重试期间共用一份额度。运行时主机用单调时钟计时，包括审批等待。中断的尝试需要核对后才能继续支出。只有明确继续操作才能向主会话请求增加额度。结算失败会保留工具结果并暂停批次。即使缓存明细未知，已报告的总量也可用于 token 结算。计费需要完整计数。工作智能体视图单独显示继承的 token。主智能体前缀是估计值。每次压缩后重新统计主智能体的五次调用。
+
+当消费方需要为压缩决策、占用显示或遥测获取 token 或上下文压力时挂载本插件。估算器不会添加模型可见的内容。模型容量属于拥有精确提供方／模型路由的适配器，可通过 `ctx.llm.resolveModelInfo().context` 获取。
 
 ### 何时选择
 
@@ -33,7 +35,7 @@ kind: "package-reference"
 
 ### 测量压力
 
-`ctx.tokenMeter` 暴露两个操作。`measure(session, requestHeader?)` 在同一个已消费日志 revision 上返回独立、深度不可变的快照：`totalTokens` 是请求与响应压力，`surfaceTokens` 是仅表面的路由定价总量，等于 `nodes[].tokens` 之和。可选 `requestHeader` 覆盖会选择计价路由与压力字段；节点集合仍描述当前会话。`estimateMessage(message)` 用固定启发式规则为一条消息计价。每次调用都会克隆带位置的表面节点，因此测量是 O(surface)。
+`ctx.tokenMeter` 可为已记录的会话或拟发送的请求计价。使用 `estimateRequest(messages, header)` 在发送前计入工具声明。`measure(session, requestHeader?)` 在同一个已消费日志 revision 上返回独立、深度不可变的快照：`totalTokens` 是请求与响应压力，`surfaceTokens` 是仅表面的路由定价总量，等于 `nodes[].tokens` 之和。可选 `requestHeader` 覆盖会选择计价路由与压力字段；节点集合仍描述当前会话。`estimateMessage(message)` 用固定启发式规则为一条消息计价。每次调用都会克隆带位置的表面节点，因此测量是 O(surface)。
 
 ```text
 const { totalTokens, surfaceTokens, nodes } = ctx.tokenMeter.measure(session)
@@ -46,7 +48,7 @@ const price = ctx.tokenMeter.estimateMessage(message)
 
 ### 会话投影
 
-token-meter 通过必需的 `ctx.sessionProjections` 服务注册三个客户端投影单元和一个仅供宿主使用的单元。Host 消费方调用 `ctx.tokenMeter.contextPressure(session)` 同步读取提供方报告的最新提示词规模和路由容量；注册句柄保留在内部。`tokenUsage` 携带完整持久日志中的 `uncachedInputTokens`、`outputTokens`、`cacheReadTokens` 与 `cacheWriteTokens`。最终 assistant 消息样本会替换同一次尝试的流式用量；`llm/retry-started` 会结束该替换范围，因此同一步骤中的重试会贡献另一次计费用量。`contextPressure` 携带可选 `pressureTokens`（提供方报告的最新提示词规模）、可选 `projectedTokens`（下一个请求的提示词将花费多少）与来自最新一条 `request/context` 记录的可选 `contextWindow`。`contextBreakdown` 携带启发式 `systemTokens`、`toolsTokens` 与 `messageTokens`——上下文的构成，而非提供方计费规模。卸载插件会移除全部四个键。仅宿主使用的 `tokenMeasurement` 保存请求头引用、未结束的步骤，以及最近一次成功调用的用量和输出价格。它不保存消息数组、工具定义、附件数据或价格缓存。计量历史有误时，只记录首次失败的位置，其他投影更新和检查点仍可继续；`measure()` 在该事件处报告原有错误，不提交价格或推进读取位置。状态版本 2 会丢弃旧版计量记录，再从日志重建。
+token-meter 通过必需的 `ctx.sessionProjections` 服务注册三个客户端投影单元和一个仅供宿主使用的单元。Host 消费方调用 `ctx.tokenMeter.contextPressure(session)` 同步读取提供方报告的最新提示词规模和路由容量；注册句柄保留在内部。`tokenUsage` 携带完整持久日志中的 `uncachedInputTokens`、`outputTokens`、`cacheReadTokens` 与 `cacheWriteTokens`。最终 assistant 消息样本会替换同一次尝试的流式用量；`llm/retry-started` 会结束该替换范围，因此同一步骤中的重试会贡献另一次计费用量。`contextPressure` 携带可选 `pressureTokens`（提供方报告的最新提示词规模）、可选 `projectedTokens`（下一个请求的提示词将花费多少）与来自最新一条 `request/context` 记录的可选 `contextWindow`。`contextBreakdown` 携带启发式 `systemTokens`、`toolsTokens` 与 `messageTokens`——上下文的构成，而非提供方计费规模。可选字段 `unclassifiedTokens` 保留上报总量与已分类用量的正差值。即使在同一步骤中，上下文修复也会开启新的替换范围。仅宿主使用的 `tokenMeasurement` 保存请求头引用、未结束的步骤，以及最近一次成功调用的用量和输出价格。它不保存消息数组、工具定义、附件数据或价格缓存。计量历史有误时，只记录首次失败的位置，其他投影更新和检查点仍可继续；`measure()` 在该事件处报告原有错误，不提交价格或推进读取位置。状态版本 2 会丢弃旧版计量记录，再从日志重建。
 
 图片省略重新计算现有节点的价格，同时保留此前的用量锚点。固定引用启发式规则不计入 `offloaded` 元数据，因此一次省略决定不改变 `contextBreakdown` 或标量启发式总量，按路由的测量则把所选图片的视觉价格换成占位文本价格。
 
@@ -61,7 +63,11 @@ token-meter 通过必需的 `ctx.sessionProjections` 服务注册三个客户端
 - name: '@deepseek-ai/dsh-compaction-basic'
 ```
 
-两个插件都有可用默认值。meter 只消费可选的 `llm` 服务，且仅用于解析路由声明的请求图片定价；压缩保持可选。部署会在 LLM（大语言模型）适配器上配置容量与图片定价，并在 `dsh-compaction-basic` 上配置压缩策略。
+配置 `taskBudget` 后，计量器在发送请求时还需要会话存储。它在根会话中写入 `task/usage` 预留和结算记录，并提供独立的 `taskUsage` 投影。领取用户请求时，任务开始。执行中补充的指令、自动恢复、摘要和进程内子智能体共享同一额度。分叉继承的历史不会重复计费。读取新会话记录需要支持 `task/usage` 的版本。
+
+设置 `maxCalls`、`maxTools` 或 `maxDurationMs` 以限制调用。每次分派前检查已用时间。`reserveCalls` 为主智能体保留最后几次模型调用。`maxTokens` 按模型声明的整个窗口预留。`maxCostUsd` 还要求 `rates` 中有匹配的 `provider`、`model`、`version` 以及 `input`、`read`、`write` 和 `output` 的每百万 token 美元价格。未知费用会保留对应额度。上界取决于适配器是否遵守其声明的窗口。
+
+账本保留各段长度和首个前缀变化。带密钥的摘要仅驻留内存。只有提供方计数器可以证明缓存读取。摘要、重试、子智能体和压缩后用量可能重叠，不能再加到任务总量上。
 
 ### 解读数字
 

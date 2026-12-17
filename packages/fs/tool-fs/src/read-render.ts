@@ -172,7 +172,10 @@ export async function buildWindow(
 export function formatReadOutput(displayPath: string, outcome: FileReadOutcome): string {
   const endLine = outcome.lines.at(-1)?.number ?? Math.max(0, outcome.offset - 1)
   let footer: string
-  if (outcome.truncatedByBytes) {
+  if (outcome.truncatedByBytes && outcome.lines.length === 0) {
+    const next = outcome.offset < outcome.totalLines ? ` To skip this line, use offset=${outcome.offset + 1}.` : ''
+    footer = `(Line ${outcome.offset} exceeds the read byte limit. Increase readMaxBytes to retrieve it.${next})`
+  } else if (outcome.truncatedByBytes) {
     footer = `(Output capped. Showing lines ${outcome.offset}-${endLine}. Use offset=${endLine + 1} to continue.)`
   } else if (endLine < outcome.totalLines) {
     footer = `(Showing lines ${outcome.offset}-${endLine} of ${outcome.totalLines}. Use offset=${endLine + 1} to continue.)`

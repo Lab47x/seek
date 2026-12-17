@@ -285,6 +285,7 @@ export function applyGrepTool(ctx: Context, caps: GrepToolCaps): void {
   const searchExecHost = createExecHostSearch(ctx)
   const tool = defineTool({
     name: 'grep',
+    planSafe: true,
     guidance: {
       order: 'TOOL_GREP',
       text: 'Use the grep tool — not shell grep or rg — to search file contents. Use read on a matched file when you need surrounding context.',

@@ -55,6 +55,15 @@ export interface ToolGuidance {
 
 /** A registered tool: its schema plus the execution function. */
 export interface ToolDefinition extends ToolSchema {
+  /**
+   * Trusted host declaration for plan mode. `true` guarantees no workspace writes
+   * or unguarded delegation. A program transport may instead mark this execution
+   * token for mandatory read-only confinement before any program runs.
+   * Missing declarations deny execution while planning. Never sent as schema.
+   */
+  readonly planSafe?: true | ((token: ToolExecutionToken) => void)
+  /** Only orchestrates nested calls. Every effect must re-enter the guarded tool pipeline. */
+  readonly delegatesEffects?: true
   /** Mandatory canonical output declaration. */
   readonly output: ToolOutputDefinition
   /**
@@ -247,6 +256,8 @@ export type ToolExecutionToken = symbol & { readonly [toolExecutionTokenBrand]: 
  * callers do not choose that token.
  */
 export interface ToolExecutionInput {
+  /** Number of sibling calls including this one in the submitted root batch. */
+  readonly batchSize?: number
   readonly callId: ToolCallId
   /**
    * Root model-requested call owning this execution tree. Callers omit it for
@@ -382,6 +393,8 @@ export interface ToolErrorInfo {
 
 /** Canonical failure detail; internal routing information remains optional. */
 export interface ToolFailure {
+  /** Stop scheduling new calls and finish the turn once all started calls have drained. */
+  readonly haltBatch?: true
   /** Human-readable failure message without the Native `Error: ` envelope. */
   message: string
   /** Internal error class/code used by policy and durable diagnostics. */

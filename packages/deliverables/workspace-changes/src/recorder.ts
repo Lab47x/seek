@@ -1,15 +1,18 @@
 /** Per-Session turn recorder: snapshots, captures around file-tool edits, the turn-end diff, and the records kept until disposal. */
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { homedir, hostname } from 'node:os'
 import { join, relative, resolve } from 'node:path'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { captureFile, sameCapture, type Capture } from './capture.ts'
 import { compareText } from './compare.ts'
 import {
-  blobText, diffTrees, gitlinkPaths, ignoredPaths, locateGitWorkspace, snapshotTree, treeBlob, type GitRunner, type GitWorkspace,
+  blobText, checkpointDelta, diffTrees, gitlinkPaths, ignoredPaths, locateGitWorkspace, snapshotTree, treeBlob,
+  type GitRunner, type GitWorkspace,
 } from './git.ts'
 import { canonicalPath, compareDisplay, displayPathOf, durablePathOf, isInside, isTemporaryPath, temporaryRoots, toPosix } from './paths.ts'
-import type { WorkspaceChangedFile, WorkspaceChangesSummary, WorkspaceFileDiff } from './types.ts'
+import type { CheckoutId, WorkspaceCheckpoint, WorkspaceChangedFile, WorkspaceChangesSummary, WorkspaceFileDiff } from './types.ts'
 
 /** Facts shared by every recorder of one plugin instance. */
 export interface RecorderEnvironment {
@@ -41,6 +44,17 @@ interface Paths {
 interface Repository {
   git: GitRunner
   workspace: GitWorkspace
+}
+
+/* The local host, canonical paths and both directory identities survive a recorder restart. */
+async function checkoutOf(workspace: GitWorkspace): Promise<CheckoutId> {
+  const hash = createHash('sha256').update(hostname())
+  for (const path of [workspace.root, workspace.gitDir]) {
+    const canonical = await realpath(path)
+    const entry = await stat(canonical, { bigint: true })
+    hash.update(JSON.stringify([canonical, String(entry.dev), String(entry.ino), String(entry.birthtimeNs)]))
+  }
+  return brandString<CheckoutId>(hash.digest('hex'))
 }
 
 /** The turn-start snapshot of a located repository. */
@@ -217,6 +231,40 @@ export class TurnRecorder {
   /** Resolves once every queued snapshot, capture, and record has settled. */
   settled(): Promise<void> {
     return this.chain
+  }
+
+  /**
+   * Take a strict checkpoint using the recorder's private index and object directory.
+   * @param signal - aborts git operations when the caller is cancelled.
+   * @param priorTree - earlier tree from this live recorder, for a complete path comparison.
+   * @returns the Git revision or undefined for an unsupported or changing checkout.
+   */
+  async checkpoint(signal: AbortSignal, priorTree?: string): Promise<WorkspaceCheckpoint | undefined> {
+    const combined = AbortSignal.any([signal, this.lifetime.signal])
+    const capture = this.chain.then(async () => {
+      combined.throwIfAborted()
+      const cwd = await realpath(this.cwd)
+      const repo = await this.locate(cwd, combined)
+      if (repo === null || repo.workspace.root !== cwd) return undefined
+      const { git, workspace } = repo
+      const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+      if (priorTree !== undefined && !oid.test(priorTree)) return undefined
+      const head = async (): Promise<string> => {
+        const ref = await git.run(['rev-parse', '--verify', 'HEAD'], { cwd, signal: combined })
+        return ref.exitCode === 0 && !ref.truncated ? ref.stdout.trim() : ''
+      }
+      const checkout = await checkoutOf(workspace)
+      const base = await head()
+      if (!oid.test(base) || (await gitlinkPaths(git, workspace, combined)).size > 0) return undefined
+      const tree = await snapshotTree(git, workspace, combined, true)
+      if (!oid.test(tree) || await head() !== base) return undefined
+      const delta = priorTree === undefined ? [] : await checkpointDelta(git, workspace, priorTree, tree, combined)
+      if (delta === undefined || delta.length > this.env.maxFiles || checkout !== await checkoutOf(workspace)) return undefined
+      return { cwd, checkout, tree, base, delta, changed: delta.map(file => file.path) }
+    })
+    // A failed checkpoint rejects only the caller. Disposal still joins the full Git operation.
+    this.chain = capture.then(() => undefined, () => undefined)
+    return capture
   }
 
   /**

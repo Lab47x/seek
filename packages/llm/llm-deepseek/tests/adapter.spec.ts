@@ -265,9 +265,10 @@ describe('direct Messages HTTP', () => {
     }).stream(options())[Symbol.asyncIterator]()
     expect((await stream.next()).value).toMatchObject({ type: 'block-start' })
     expect((await stream.next()).value).toMatchObject({ type: 'text-delta' })
-    const failed = expect(stream.next()).rejects.toMatchObject({ code: 'ACCOUNT_SIGN_IN_REQUIRED', message: 'credential withdrawn' })
+    const pending = stream.next()
     withdrawn.abort()
-    await failed
+    expect((await pending).value).toMatchObject({ type: 'usage', usage: { partial: true, inputTokens: 12, outputTokens: 1 } })
+    await expect(stream.next()).rejects.toMatchObject({ code: 'ACCOUNT_SIGN_IN_REQUIRED', message: 'credential withdrawn' })
     await stopped.promise
     expect(onRequestError).toHaveBeenCalledExactlyOnceWith(withdrawn.signal.reason)
   })

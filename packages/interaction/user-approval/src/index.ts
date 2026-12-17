@@ -9,7 +9,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { z as zod } from 'zod'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, type ToolCallId } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, MessageId, type ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -82,6 +82,10 @@ const POLICY_NOTICE_NAMES: Readonly<Record<ApprovalPolicy, string>> = {
 }
 
 interface ApprovalState {
+  blocked?: 'current' | 'previous' | undefined
+  // Keep only the ids needed to match next-turn claims to committed human input.
+  queued?: (MessageId | null)[] | undefined
+  releaseOn?: MessageId | undefined
   policy: ApprovalPolicy | null
   // Mirrors AgentRegistry's turn enclosure without requiring an agent registry.
   turnOpen: boolean
@@ -89,20 +93,45 @@ interface ApprovalState {
 
 const approvalStateDefinition = {
   key: 'approvalState',
-  stateVersion: 1,
+  stateVersion: 3,
   stateSchema: zod.object({
     policy: zod.enum(['ask', 'never']).nullable(),
     turnOpen: zod.boolean(),
+    blocked: zod.enum(['current', 'previous']).optional(),
+    queued: zod.array(zod.string().transform(MessageId).nullable()).optional(),
+    releaseOn: zod.string().transform(MessageId).optional(),
   }),
   init: (): ApprovalState => ({ policy: null, turnOpen: false }),
   apply(state: ApprovalState, event: SessionEvent): ApprovalState {
     switch (event.type) {
+      case 'agent/inbox/spliced': {
+        const { target, start, inserted, removedCount, outcome } = event.data
+        if (target !== 'next-turn') return state
+        const queued = state.queued?.slice() ?? []
+        const [claimed] = queued.splice(start, removedCount ?? 0, ...inserted.map(message =>
+          message.source.kind === 'user' ? message.id : null))
+        const next = { ...state, queued }
+        if (queued.length === 0) Reflect.deleteProperty(next, 'queued')
+        if (state.turnOpen && state.blocked === 'previous' && outcome !== 'canceled' && claimed) next.releaseOn = claimed
+        return next
+      }
+      case 'user/message':
+        if (state.releaseOn && event.data.source.kind === 'user' && event.data.id === state.releaseOn) {
+          return { policy: state.policy, turnOpen: true, ...state.queued ? { queued: state.queued } : {} }
+        }
+        return state
+      case 'approval/decided':
+        return event.data.outcome === 'rejected' ? { ...state, blocked: 'current', releaseOn: undefined } : state
+      case 'step/end':
+        return state.releaseOn ? { ...state, releaseOn: undefined } : state
       case 'approval/policy':
         return state.policy === event.data.policy ? state : { ...state, policy: event.data.policy }
       case 'turn/start':
         return state.turnOpen ? state : { ...state, turnOpen: true }
       case 'turn/end':
-        return state.turnOpen ? { ...state, turnOpen: false } : state
+        if (!state.turnOpen) return state
+        if (!state.blocked) return { ...state, turnOpen: false }
+        return { ...state, turnOpen: false, blocked: 'previous', releaseOn: undefined }
       default:
         return state
     }
@@ -279,6 +308,16 @@ export class ApprovalService extends Service {
    */
   overrideOf(session: Session): ApprovalPolicy | undefined {
     return this.approvalStateOf(session).policy ?? undefined
+  }
+
+  /**
+   * Check a fresh effect against the current policy and durable refusals.
+   * @param session - the authority that owns the operation.
+   * @returns whether a one-time decision may be requested in this turn.
+   */
+  canRequestEffect(session: Session): boolean {
+    const state = this.approvalStateOf(session)
+    return state.turnOpen && !state.blocked && this.effectivePolicy(session) !== 'never'
   }
 
   private approvalStateOf(session: Session): ApprovalState {

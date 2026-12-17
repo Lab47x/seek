@@ -1,3 +1,4 @@
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Context, FiberState } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -40,6 +41,42 @@ function deferRegistration() {
 }
 
 describe('approval state', () => {
+  it('keeps a refusal across steering and replay until the next human turn is admitted', async () => {
+    const { ctx } = await harness()
+    const owner = ctx.plugin(ApprovalService)
+    await owner
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('approval-steering') })
+    const user = () => createUserMessage({ source: { kind: 'user' }, content: [] })
+    const ask = vi.fn(async () => 'rejected' as const)
+    ctx.on('approval/request', ask)
+    session.append('turn/start', { turn: 1 })
+    await ctx.approval.request({ agent: agentFor(session), toolName: 'bash' })
+    const steer = user()
+    session.append('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [steer] })
+    session.append('agent/inbox/spliced', { target: 'next-step', start: 0, removedCount: 1, inserted: [] })
+    session.append('user/message', steer, { surfaceOp: 'append' })
+    expect(ctx.approval.canRequestEffect(session)).toBe(false)
+    const queued = user()
+    session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [queued] })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await owner.dispose()
+    await ctx.plugin(ApprovalService)
+    session.append('turn/start', { turn: 2 })
+    session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' })
+    session.append('user/message', queued, { surfaceOp: 'append' })
+    expect(ctx.approval.canRequestEffect(session)).toBe(false)
+    session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    const next = user()
+    session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [next] })
+    session.append('turn/start', { turn: 3 })
+    session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] })
+    session.append('user/message', user(), { surfaceOp: 'append' })
+    expect(ctx.approval.canRequestEffect(session)).toBe(false)
+    session.append('user/message', next, { surfaceOp: 'append' })
+    expect(ctx.approval.canRequestEffect(session)).toBe(true)
+    expect(ask).toHaveBeenCalledOnce()
+  })
+
   it('keeps only the current policy and turn flag after a long history', async () => {
     const { ctx } = await harness()
     await ctx.plugin(ApprovalService)
@@ -90,7 +127,7 @@ describe('approval state', () => {
     const rows = checkpointRowsOf(ctx, session)
     const cut = session.seq
     expect(rows['approvalState']).toEqual({
-      ver: 1,
+      ver: 3,
       seq: cut - 1,
       val: { policy: 'never', turnOpen: true },
     })
@@ -168,7 +205,7 @@ describe('approval state', () => {
   it('fails activation when its projection registration fails', async () => {
     const { ctx } = await harness()
     await ctx.sessionProjections.register({
-      key: 'approvalState', stateVersion: 2, stateSchema: z.string(),
+      key: 'approvalState', stateVersion: 4, stateSchema: z.string(),
       init: () => '', apply: state => state,
     })
     const errorLog = vi.spyOn(ctx.logger, 'error').mockImplementation(() => {})

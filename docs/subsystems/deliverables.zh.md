@@ -116,6 +116,20 @@ type WorkspaceFileDiff =
 /** Serves the summaries and file comparisons the recorder keeps for live Sessions. */
 interface WorkspaceChanges {
   /**
+   * Check the backend-resolved target immediately before a file-tool mutation.
+   * @param actor - the exact tool execution whose mutation must stay scoped.
+   * @param expected - absolute path authorized for this execution. Redirected targets fail before writing.
+   */
+  guardMutation?(actor: object, expected: string): void
+  /**
+   * Capture a Git worktree for a local coding phase. Missing or partial data cannot certify a check.
+   * @param sessionId - the lead Session currently recording a turn.
+   * @param signal - cancellation of this checkpoint.
+   * @param priorTree - earlier snapshot in this live recorder's private object store.
+   * @returns the revision and complete changed paths, or undefined without a supported checkout.
+   */
+  checkpoint?(sessionId: SessionId, signal: AbortSignal, priorTree?: string): Promise<WorkspaceCheckpoint | undefined>
+  /**
    * The summary announced by one `workspace/changes` event.
    * @param sessionId - the Session that appended the event.
    * @param seq - the event's sequence number.
@@ -154,6 +168,22 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 Serves the summaries and file comparisons the recorder keeps for live Sessions.
 
 ```ts cordis-catalog
+/**
+ * Check the backend-resolved target immediately before a file-tool mutation.
+ * @param actor - the exact tool execution whose mutation must stay scoped.
+ * @param expected - absolute path authorized for this execution. Redirected targets fail before writing.
+ */
+guardMutation?(actor: object, expected: string): void
+
+/**
+ * Capture a Git worktree for a local coding phase. Missing or partial data cannot certify a check.
+ * @param sessionId - the lead Session currently recording a turn.
+ * @param signal - cancellation of this checkpoint.
+ * @param priorTree - earlier snapshot in this live recorder's private object store.
+ * @returns the revision and complete changed paths, or undefined without a supported checkout.
+ */
+checkpoint?(sessionId: SessionId, signal: AbortSignal, priorTree?: string): Promise<WorkspaceCheckpoint | undefined>
+
 /**
  * The summary announced by one `workspace/changes` event.
  * @param sessionId - the Session that appended the event.

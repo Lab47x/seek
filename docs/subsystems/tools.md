@@ -25,6 +25,15 @@ interface ToolOutputDefinition {
 ```ts type-equiv
 /** A registered tool: its schema plus the execution function. */
 interface ToolDefinition extends ToolSchema {
+  /**
+   * Trusted host declaration for plan mode. `true` guarantees no workspace writes
+   * or unguarded delegation. A program transport may instead mark this execution
+   * token for mandatory read-only confinement before any program runs.
+   * Missing declarations deny execution while planning. Never sent as schema.
+   */
+  readonly planSafe?: true | ((token: ToolExecutionToken) => void)
+  /** Only orchestrates nested calls. Every effect must re-enter the guarded tool pipeline. */
+  readonly delegatesEffects?: true
   /** Mandatory canonical output declaration. */
   readonly output: ToolOutputDefinition
   /**
@@ -392,6 +401,8 @@ interface ToolCallParent {
  * callers do not choose that token.
  */
 interface ToolExecutionInput {
+  /** Number of sibling calls including this one in the submitted root batch. */
+  readonly batchSize?: number
   readonly callId: ToolCallId
   /**
    * Root model-requested call owning this execution tree. Callers omit it for
@@ -567,6 +578,8 @@ interface ToolGuardDenial {
 ```ts type-equiv
 /** Canonical failure detail; internal routing information remains optional. */
 interface ToolFailure {
+  /** Stop scheduling new calls and finish the turn once all started calls have drained. */
+  readonly haltBatch?: true
   /** Human-readable failure message without the Native `Error: ` envelope. */
   message: string
   /** Internal error class/code used by policy and durable diagnostics. */
@@ -976,16 +989,18 @@ async execute(input: ToolBatchInput): Promise<ToolBatchResult>
 /**
  * Register a monotonic denial in the calling scope.
  * @param guard - evaluated after extensible pre-execute policy by the shared pipeline.
+ * @param options - recheck idempotent guards before asking for approval and immediately before entering the tool body.
  * @returns the effect disposer that removes this guard.
  */
-guard(guard: ToolGuard): () => void
+guard(guard: ToolGuard, options?: { recheck: true }): () => void
 
 /**
  * Check global and inherited guards after pre-execute policy and approval resolve.
  * @param exec - invocation whose guards are checked before dispatch.
+ * @param recheck - limit this extra check to guards that opt into repeated evaluation.
  * @returns the first denial with its optional structured identity, or undefined when no guard denies.
  */
-checkGuards(exec: ToolExecution): ToolGuardDenial | undefined
+checkGuards(exec: ToolExecution, recheck: boolean = false): ToolGuardDenial | undefined
 ```
 
 Types: [ScopeKey](scope.md)

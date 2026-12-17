@@ -14,6 +14,14 @@
 
 # ── surface-specific values the base deliberately omits ─────────────────────
 
+# Coding tasks share a root allowance, including retries, summaries and workers.
+- id: token-meter
+  config:
+    taskBudget:
+      maxCalls: 96
+      maxTools: 256
+      reserveCalls: 2
+
 - id: system-prompt
   config:
     personaPrefix: >-
@@ -451,6 +459,8 @@
     # snapshots; the changed-files card above renders its events.
     - id: workspace-changes
       name: '@deepseek-ai/dsh-workspace-changes'
+      config:
+        askBeforeEffects: true
 
     # Personalized recommendations: one optional card below an answer that
     # offers a new personalized page or an official plugin. The two kinds

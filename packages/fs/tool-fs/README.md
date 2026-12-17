@@ -216,7 +216,7 @@ A successful read is exactly `<path><resolvedPath></path>`, newline, `<type>file
 
 #### Token effect
 
-Read output is capped by `readLimit`, `readMaxLineLength`, and `readMaxBytes`; the retained call and result are resent until compaction.
+Read output is capped by `readLimit`, `readMaxLineLength`, and `readMaxBytes`; the retained call and result are resent until compaction. Plan mode allows `read` and `read_image`. If the first selected line exceeds the byte cap, the footer names the line and suggests increasing the cap. A skip offset appears only when another line exists.
 
 #### KV Cache effect
 

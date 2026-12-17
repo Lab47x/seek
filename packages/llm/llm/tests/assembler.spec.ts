@@ -30,6 +30,19 @@ describe('BlockAssembler', () => {
     expect(assembler.message({ provider: 'mock', model: 'mock' }).role).toBe('assistant')
   })
 
+  it.each(['same', '  '])('rejects the whole batch before dispatch for an ambiguous ID %j', (id) => {
+    const assembler = new BlockAssembler()
+    assembler.push({ type: 'tool-call-delta', index: 0, id: brandString<ToolCallId>('first'), name: 'write', argumentsDelta: '{}' })
+    assembler.push({ type: 'tool-call-delta', index: 1, id: brandString<ToolCallId>('same'), name: 'write', argumentsDelta: '{}' })
+    assembler.push({ type: 'block-end', index: 2, block: { type: 'tool-call', id: brandString<ToolCallId>(id), name: 'edit', arguments: '{}' } })
+    expect(assembler.finish).toMatchObject({ kind: 'error', failure: { code: 'MALFORMED_RESPONSE' } })
+    assembler.push({ type: 'usage', usage: { inputTokens: 12, outputTokens: 5 } })
+    assembler.push({ type: 'finish', reason: { kind: 'tool-calls' } })
+    expect(assembler.finish).toMatchObject({ kind: 'error', failure: { code: 'MALFORMED_RESPONSE' } })
+    expect(assembler.usage).toEqual({ inputTokens: 12, outputTokens: 5 })
+    expect(assembler.blocks()).toEqual([])
+  })
+
   it('records the completed block from block-end', () => {
     const assembler = new BlockAssembler()
     assembler.push({ type: 'block-start', index: 0, blockType: 'text' })

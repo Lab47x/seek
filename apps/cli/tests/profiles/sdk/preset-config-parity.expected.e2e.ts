@@ -62,6 +62,18 @@ it('compares the Host rows with the Desktop composition', async (test) => {
   assertParity(['config'], hostDifferences(await sdk(), desktop), presetConfigParityExceptions)
 })
 
+it('limits the Desktop-only task configuration to the interactive defaults', async (test) => {
+  const dump = await configDumper(test)
+  const desktop = leaves(await dump('web'))
+  expect(desktop.get('token-meter')).toHaveProperty('config', {
+    taskBudget: { maxCalls: 96, maxTools: 256, reserveCalls: 2 },
+  })
+  for (const profile of ['sdk', 'sdk-preset']) {
+    const sdk = leaves(await dump(profile))
+    expect(sdk.get('token-meter')).toHaveProperty('config', undefined)
+  }
+})
+
 it('detects a one-sided Host row change, an SDK-only row, and a row only Desktop enables', async (test) => {
   const { desktop, sdk } = await fixture(test)
   const changed = hostDifferences(await sdk([

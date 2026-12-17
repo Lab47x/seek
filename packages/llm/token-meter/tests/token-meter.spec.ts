@@ -126,8 +126,9 @@ function expectSurfaceTotal(measurement: TokenMeasurement): void {
 }
 
 describe('TokenMeter configuration and registration', () => {
-  it('exposes an empty public configuration type', () => {
+  it('accepts empty or task-only configuration', () => {
     expectTypeOf<{}>().toExtend<TokenMeterConfig>()
+    expectTypeOf<{ taskBudget: { maxCalls: number } }>().toExtend<TokenMeterConfig>()
     expectTypeOf<{ contextWindow: number }>().not.toExtend<TokenMeterConfig>()
   })
 

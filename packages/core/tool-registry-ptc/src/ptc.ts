@@ -339,8 +339,10 @@ export function createRunCodeTransport(
     retainedProgram(agent, toolName, true).proposed = message.id
     return { ...decision, messages: [...decision.messages, message] }
   })
+  const readOnlyCalls = new WeakSet<symbol>()
   const definition = defineTool({
     name: toolName,
+    planSafe: (token) => { readOnlyCalls.add(token) },
     ...entry.host === undefined ? {} : { host: entry.host },
     // Getters below project the current program format; argument validation uses this static spec.
     description: TYPESCRIPT_FLAVOR.description,
@@ -393,7 +395,12 @@ export function createRunCodeTransport(
         if (args.timeoutMs !== undefined && (!Number.isFinite(args.timeoutMs) || args.timeoutMs <= 0)) {
           throw new ToolArgsError(['invalid timeoutMs: expected a positive finite number'])
         }
+        const planning = readOnlyCalls.has(exec.token)
+        if (planning && (standingPolicy === undefined || args.sandbox_permissions !== undefined)) {
+          throw new HarnessError('Plan mode requires a read-only program sandbox without escalation.', 'PLAN_READ_ONLY')
+        }
         let policy = standingPolicy
+        if (planning && standingPolicy !== undefined) policy = { ...standingPolicy, mode: 'read-only' }
         if (args.sandbox_permissions !== undefined && args.justification !== undefined) {
           const confined = standingPolicy as SandboxExecutionPolicy
           const approvedMode = await approveEscalation({
@@ -752,7 +759,7 @@ export function createRunCodeTransport(
         try {
           let result: PtcRunResult
           try {
-            stateOwner = policy?.mode === standingPolicy?.mode ? exec.agent : undefined
+            stateOwner = !planning && policy?.mode === standingPolicy?.mode ? exec.agent : undefined
             if (stateOwner !== undefined) {
               const agent = stateOwner
               const state = retainedProgram(agent, toolName, false)

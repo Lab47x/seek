@@ -1,4 +1,5 @@
 /** Per-turn workspace change summaries, the Session event announcing them, and the Host service serving them with their comparisons. */
+import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 /** One file changed during a turn, with line counts from git or from the whole-file captures around its file-tool edits. */
@@ -75,8 +76,44 @@ export type WorkspaceFileDiff =
   /** A side larger than the plugin's `maxFileBytes`; no lines are served. */
   | { kind: 'oversized'; path: string; display: string }
 
+/** A host and worktree fingerprint, independent of the current Git revision. */
+export type CheckoutId = Branded<'CheckoutId'>
+
+/** The before and after object ids and modes Git observed for a single path. */
+export interface WorkspaceDelta {
+  readonly path: string
+  readonly before: string | null
+  readonly after: string | null
+  readonly beforeMode: string
+  readonly afterMode: string
+}
+
+/** Git checkout identity and complete paths since an earlier snapshot of this Session. */
+export interface WorkspaceCheckpoint {
+  readonly cwd: string
+  readonly checkout: CheckoutId
+  readonly delta: WorkspaceDelta[]
+  readonly base: string
+  readonly tree: string
+  readonly changed: string[]
+}
+
 /** Serves the summaries and file comparisons the recorder keeps for live Sessions. */
 export interface WorkspaceChanges {
+  /**
+   * Check the backend-resolved target immediately before a file-tool mutation.
+   * @param actor - the exact tool execution whose mutation must stay scoped.
+   * @param expected - absolute path authorized for this execution. Redirected targets fail before writing.
+   */
+  guardMutation?(actor: object, expected: string): void
+  /**
+   * Capture a Git worktree for a local coding phase. Missing or partial data cannot certify a check.
+   * @param sessionId - the lead Session currently recording a turn.
+   * @param signal - cancellation of this checkpoint.
+   * @param priorTree - earlier snapshot in this live recorder's private object store.
+   * @returns the revision and complete changed paths, or undefined without a supported checkout.
+   */
+  checkpoint?(sessionId: SessionId, signal: AbortSignal, priorTree?: string): Promise<WorkspaceCheckpoint | undefined>
   /**
    * The summary announced by one `workspace/changes` event.
    * @param sessionId - the Session that appended the event.

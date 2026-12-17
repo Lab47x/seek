@@ -1,5 +1,5 @@
 /** The plugin records each top-level turn's file changes from real git snapshots and whole-file captures, and serves their comparisons. */
-import { mkdir, mkdtemp, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -59,6 +59,55 @@ function announcedSeq(session: Session): number {
 }
 
 describe('workspace-changes in a repository', () => {
+  it.skipIf(process.platform === 'win32')('checks the resolved mutation path when a scoped name is a symlink', async () => {
+    const cwd = await repository()
+    await symlink('b.txt', join(cwd, 'alias.txt'))
+    const { ctx } = await boot()
+    const actor = {}
+    ctx.workspaceChanges.guardMutation?.(actor, join(cwd, 'alias.txt'))
+    const target = await ctx.fs.resolve('alias.txt', { cwd })
+    await expect(ctx.waterfall('fs/edit-intent', target, actor, () => undefined)).rejects.toMatchObject({ code: 'FS_PERMISSION_DENIED' })
+    await expect(ctx.waterfall('fs/write-intent', target, actor, () => undefined)).rejects.toMatchObject({ code: 'FS_PERMISSION_DENIED' })
+  })
+
+  it('distinguishes identical worktrees and recognizes the same checkout after recorder replacement', async () => {
+    const cwd = await repository()
+    const other = await scratchDir('dsh-workspace-checkout-', cleanups)
+    git(cwd, 'worktree', 'add', '--detach', other, 'HEAD')
+    const capture = async (directory: string) => {
+      const { ctx } = await boot()
+      const session = await createLiveSession(ctx, { id: brandString<SessionId>('phase'), meta: { cwd: directory } })
+      startTurn(session, 1)
+      return ctx.workspaceChanges.checkpoint?.(session.id, signal)
+    }
+    const a = await capture(cwd)
+    const b = await capture(other)
+    expect(a?.checkout).toMatch(/^[a-f0-9]{64}$/)
+    expect(a?.tree).toBe(b?.tree)
+    expect(a?.base).toBe(b?.base)
+    expect(a?.checkout).not.toBe(b?.checkout)
+    expect((await capture(cwd))?.checkout).toBe(a?.checkout)
+  })
+
+  it('binds a check to the full Git tree without touching the index and includes both sides of a rename', async () => {
+    const cwd = await repository()
+    const { ctx } = await boot()
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('phase'), meta: { cwd } })
+    startTurn(session, 1)
+    const before = await ctx.workspaceChanges.checkpoint?.(session.id, signal)
+    if (before === undefined) throw new Error('missing checkpoint')
+    expect(before.base).toBe(git(cwd, 'rev-parse', 'HEAD').trim())
+    await rename(join(cwd, 'a.txt'), join(cwd, 'out.txt'))
+    await writeFile(join(cwd, 'untracked.txt'), 'fresh')
+    const after = await ctx.workspaceChanges.checkpoint?.(session.id, signal, before.tree)
+    expect(after?.tree).not.toBe(before.tree)
+    expect(after?.changed.sort()).toEqual(['a.txt', 'out.txt', 'untracked.txt'])
+    expect(git(cwd, 'diff', '--cached', '--name-only')).toBe('')
+    expect(await ctx.workspaceChanges.checkpoint?.(session.id, signal, '--help')).toBeUndefined()
+    expect(await ctx.workspaceChanges.checkpoint?.(session.id, signal, after?.tree)).toMatchObject({ changed: [] })
+  })
+
+
   it('records the turn’s own changes and excludes the user’s prior uncommitted work', async () => {
     const cwd = await repository()
     await writeFile(join(cwd, 'b.txt'), 'x user\n')

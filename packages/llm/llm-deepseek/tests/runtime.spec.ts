@@ -389,7 +389,7 @@ describe('DeepSeekAdapter against a mock server', () => {
     })
     expect(result.message.content).toEqual([{ type: 'text', text: 'hello' }])
     expect(result.finish).toEqual({ kind: 'stop' })
-    expect(result.usage).toEqual({ inputTokens: 3, outputTokens: 1, totalTokens: 4 })
+    expect(result.usage).toEqual({ inputTokens: 3, outputTokens: 1, partial: true })
 
     // The wire request carried the auth header contents we configured.
     expect(server.requests[0]).toMatchObject({
@@ -1640,12 +1640,10 @@ describe('DeepSeekAdapter against a mock server', () => {
 
     setTimeout(() => { controller.abort() }, 30)
     const chunks = await pending
-    expect(chunks).toHaveLength(1)
-    expect(chunks[0]?.type).toBe('finish')
-    if (chunks[0]?.type !== 'finish') throw new Error('expected a finish chunk')
-    expect(chunks[0].reason.kind).toBe('aborted')
-    if (chunks[0].reason.kind !== 'aborted') throw new Error('expected an aborted finish')
-    expect(chunks[0].reason.failure.code).toBe('ABORTED')
+    expect(chunks).toMatchObject([
+      { type: 'usage', usage: { partial: true } },
+      { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED' } } },
+    ])
   })
 
   it('maps connection failures to TRANSPORT without losing the cause', async () => {

@@ -177,6 +177,7 @@ function registerNamedTools(ctx: Context, names: string[]): void {
     ctx.tools.register(defineContentToolFixture({
       name,
       description: `test tool ${name}`,
+      ...name === 'read' ? { planSafe: true as const } : {},
       parameters: {},
       execute: () => Promise.resolve([{ type: 'text', text: `ran ${name}` }]),
     }))
@@ -596,7 +597,25 @@ describe('the soft layer', () => {
   })
 })
 
-describe('no execution gating beyond the exit tool', () => {
+describe('plan mode execution guard', () => {
+  it('rechecks the lead after worker approval, including nested workers', async () => {
+    const ctx = await setup()
+    const lead = await agentWithSession(ctx, 'lead')
+    const child = await agentWithSession(ctx, 'child', { owner: lead })
+    const worker = await agentWithSession(ctx, 'worker', { owner: child })
+    const other = await agentWithSession(ctx, 'other')
+    registerNamedTools(ctx, ['read', 'write'])
+    expect((await execute(ctx, 'write', worker)).isError).toBe(false)
+    ctx.on('tools/pre-execute', () => Promise.resolve({ kind: 'ask' }))
+    ctx.provide('approval', { request: async () => {
+      ctx.planMode.set(lead, true)
+      return 'allowed-once'
+    } })
+    expect(await execute(ctx, 'write', worker)).toMatchObject({ error: { info: { code: 'PLAN_READ_ONLY' } } })
+    expect((await execute(ctx, 'read', worker)).isError).toBe(false)
+    expect((await execute(ctx, 'write', other)).isError).toBe(false)
+  })
+
   it('passes agent-less and default-mode executions through', async () => {
     const ctx = await setup()
     registerNamedTools(ctx, ['write'])
@@ -607,13 +626,43 @@ describe('no execution gating beyond the exit tool', () => {
     expect(defaulted.isError).toBe(false)
   })
 
-  it('runs every call in plan mode untouched — guidance and enforcement are separate axes', async () => {
+  it('refuses an unavailable effect before opening an approval prompt', async () => {
     const ctx = await setup()
-    registerNamedTools(ctx, ['read', 'write', 'bash'])
+    const request = vi.fn(() => Promise.resolve('allowed-once'))
+    ctx.provide('approval', { request })
+    ctx.on('tools/pre-execute', () => Promise.resolve({ kind: 'ask', reason: 'approve write' }))
+    registerNamedTools(ctx, ['write'])
+    const agent = await agentWithSession(ctx, 'blocked-approval', { active: true })
+    expect(await execute(ctx, 'write', agent)).toMatchObject({ isError: true, error: { info: { code: 'PLAN_READ_ONLY' } } })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it.each(['approval', 'wrapper'])('rechecks a new plan selection during %s before calling the tool', async (stage) => {
+    const ctx = await setup()
+    const agent = await agentWithSession(ctx)
+    const body = vi.fn(async () => [{ type: 'text' as const, text: 'write ran' }])
+    ctx.tools.register(defineContentToolFixture({ name: 'write', description: 'write', parameters: {}, execute: body }))
+    ctx.on('tools/pre-execute', () => Promise.resolve({ kind: 'ask', reason: 'approve write' }))
+    ctx.provide('approval', { request: async () => {
+      if (stage === 'approval') ctx.planMode.set(agent, true)
+      return 'allowed-once'
+    } })
+    ctx.on('tools/execute', (_exec, next) => {
+      if (stage === 'wrapper') ctx.planMode.set(agent, true)
+      return next()
+    })
+    expect(await execute(ctx, 'write', agent)).toMatchObject({ isError: true, error: { info: { code: 'PLAN_READ_ONLY' } } })
+    expect(body).not.toHaveBeenCalled()
+  })
+
+  it('requires a read-only declaration even after policy allows a call', async () => {
+    const ctx = await setup()
+    const blocked = ['write', 'bash', 'workflow', 'subagent', 'custom']
+    registerNamedTools(ctx, ['read', ...blocked])
     const agent = await agentWithSession(ctx, 'agent-1', { active: true })
-    for (const name of ['read', 'write', 'bash']) {
-      const result = await execute(ctx, name, agent)
-      expect(result.isError).toBe(false)
+    expect((await execute(ctx, 'read', agent)).isError).toBe(false)
+    for (const name of blocked) {
+      expect(await execute(ctx, name, agent)).toMatchObject({ isError: true, error: { info: { code: 'PLAN_READ_ONLY' } } })
     }
   })
 })
@@ -1043,7 +1092,10 @@ describe('exit_plan_mode', () => {
 
       readonly language = 'typescript'
       readonly isolation = 'fake'
+      override get sandboxMode(): 'workspace-write' { return 'workspace-write' }
       async run(request: PtcRunRequest): Promise<PtcRunResult> {
+        expect(request.sandboxPolicy?.mode).toBe('read-only')
+        expect(request.stateOwner).toBeUndefined()
         const exit = request.bindings[0]?.functions[EXIT_PLAN_MODE]
         if (exit === undefined) throw new Error('missing exit_plan_mode binding')
         const resolved = await exit({ plan })
@@ -1055,6 +1107,7 @@ describe('exit_plan_mode', () => {
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(PtcToolRegistry)
+    ctx.provide('sandboxPolicy', { resolve: () => ({ mode: 'workspace-write', workspaceRoot: process.cwd() }) })
     await ctx.plugin(ExitRuntime)
     provideWorkingDirectoryFixture(ctx)
     await ctx.plugin(PlanModeController, PLAN_CONFIG)

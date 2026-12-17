@@ -7,7 +7,7 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-compaction-image-offload/projection'
 import z from '@deepseek-ai/schemastery'
-import type { LlmImageRequestPricing, LlmRuntime, Message, TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { LlmImageRequestPricing, LlmRuntime, Message, RequestMessage, TokenUsage } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
   EpochHeader,
@@ -35,8 +35,9 @@ import type { ContextPressureState } from './usage-projection.ts'
 import { estimateMessage, estimateToolsTokens } from './estimate.ts'
 import { advanceMeasurement, measurementProjectionDefinition } from './measurement-projection.ts'
 import type { MeasurementState } from './measurement-projection.ts'
-import { commitSurfaceTokens, planSurfaceTokens } from './surface-fold.ts'
+import { analyzeNode, commitSurfaceTokens, planSurfaceTokens } from './surface-fold.ts'
 import type { MeterSurfaceNode } from './surface-fold.ts'
+import { installTaskBudget, taskBudgetSchema, type TaskBudget } from './task-budget.ts'
 import { priceSurface } from './route-pricing.ts'
 
 export type * from './types.ts'
@@ -54,10 +55,8 @@ interface ReplayState {
 
 /** Sum disjoint provider usage buckets without double-counting reasoning output. */
 function usageTokens(usage: TokenUsage): number {
-  return usage.inputTokens
-    + (usage.cacheReadTokens ?? 0)
-    + (usage.cacheWriteTokens ?? 0)
-    + usage.outputTokens
+  const known = usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0) + usage.outputTokens
+  return Number.isSafeInteger(usage.totalTokens) ? Math.max(known, usage.totalTokens ?? 0) : known
 }
 
 /** Compare optional envelopes so a headerless estimate can track later surface deltas. */
@@ -72,7 +71,7 @@ function optionalHeaderEquals(
 /** Reject stale or misspelled keys before defaults can hide them. */
 function validateConfigKeys(config: TokenMeterConfig): void {
   for (const key of Object.keys(config)) {
-    throw new Error(`TokenMeterConfig: unknown key "${key}" (no settings are supported)`)
+    if (key !== 'taskBudget') throw new Error(`TokenMeterConfig: unknown key "${key}"`)
   }
 }
 
@@ -84,9 +83,9 @@ declare module '@deepseek-ai/cordis' {
 
 /** Replay owner for one service-wide estimator and isolated per-session folds. */
 export class TokenMeter extends Service {
-  // Schemastery preserves untrusted loader keys on an empty object schema;
-  // the public type excludes settings while validateConfigKeys rejects them.
-  static Config: z<TokenMeterConfig> = z.object({}) as unknown as z<TokenMeterConfig>
+  // The nested budget is strictly validated at construction, including direct use.
+  static Config: z<TokenMeterConfig> = z.object({ taskBudget: z.any() })
+  private readonly taskBudget: TaskBudget | undefined
 
   static inject = ['sessionProjections']
 
@@ -97,6 +96,7 @@ export class TokenMeter extends Service {
   constructor(ctx: Context, config: TokenMeterConfig = {}) {
     super(ctx, 'tokenMeter')
     validateConfigKeys(config)
+    this.taskBudget = taskBudgetSchema.optional().parse(config.taskBudget)
   }
 
   protected async [Service.init](): Promise<void> {
@@ -105,6 +105,7 @@ export class TokenMeter extends Service {
     await ctx.sessionProjections.register(tokenUsageProjectionDefinition)
     this.contextPressureProjectionHandle = await ctx.sessionProjections.register(contextPressureProjectionDefinition)
     await ctx.sessionProjections.register(contextBreakdownProjectionDefinition)
+    if (this.taskBudget) await installTaskBudget(ctx, this.taskBudget)
 
     // Readers catch up independently, while eager observation bounds ordinary
     // read latency without creating state for sessions no consumer has read.
@@ -192,6 +193,18 @@ export class TokenMeter extends Service {
       surfaceTokens: surface.surfaceTokens,
       nodes: surface.nodes,
     }))
+  }
+
+  /**
+   * Estimate a proposed request directly, including its route-specific attachment prices.
+   * @param messages - model input in request order, including any system instructions.
+   * @param header - destination model and optional tool schemas.
+   * @returns estimated input tokens before output reservation.
+   */
+  estimateRequest(messages: readonly RequestMessage[], header: EpochHeader): number {
+    const nodes = messages.map((message, index) => analyzeNode(SessionSeq(index), message))
+    const surface = priceSurface(nodes, this._routeImagePricing(header), this._fileRequestText())
+    return estimateToolsTokens(header) + surface.surfaceTokens
   }
 
   /** Resolve the routed model's image pricing, when the llm service and route declare one. */

@@ -5,6 +5,10 @@
 import type { ParityException } from './parity.ts'
 
 const modelSelection = 'Desktop enables subagent model selection and discovery; SDK delegation inherits the caller model by default.'
+const taskLimits: readonly ParityException[] = [
+  { kind: 'config', key: 'token-meter:/config',
+    reason: 'Desktop enables a shared task budget for interactive work. Both SDK profiles leave task limits to the caller.' },
+]
 const webSurface = 'Desktop tells the model about the Web GUI that serves it; the SDK has no graphical surface.'
 const harnessSource = 'Desktop composes harness-dev-context to name the Harness checkout that serves its GUI; SDK embedders do not run the GUI.'
 const primaryRuntime = 'Desktop always ships the primary runtime and selects it for the desktop profile; the SDK uses it only when the caller provides DSH_PRIMARY_RUNTIME or downloads it, and otherwise points the Office skills at the user Python.'
@@ -13,6 +17,7 @@ const sdkTransport = 'The SDK serves JSON-RPC over stdio instead of a Web server
 
 /** Every accepted difference; an entry that no longer matches an observed difference fails the comparison. */
 export const parityExceptions: readonly ParityException[] = [
+  ...taskLimits,
   { kind: 'tool', key: 'list_subagent_models', side: 'desktop', reason: modelSelection },
   { kind: 'schema', key: 'subagent:/parameters/properties/provider', reason: modelSelection },
   { kind: 'schema', key: 'subagent:/parameters/properties/model', reason: modelSelection },
@@ -77,6 +82,7 @@ function desktopOnlyRows(reason: string, ids: readonly string[]): ParityExceptio
  * preset declarations must be equal and take no exception. Desktop rows of browser UI plugins are not compared.
  */
 export const presetConfigParityExceptions: readonly ParityException[] = [
+  ...taskLimits,
   { kind: 'config', key: 'sdk-app-startup', side: 'sdk', reason: sdkTransport },
   { kind: 'config', key: 'sdk-jsonrpc-server', side: 'sdk', reason: sdkTransport },
   ...desktopOnlyRows(browserTransport, [
@@ -105,7 +111,7 @@ export const presetConfigParityExceptions: readonly ParityException[] = [
   { kind: 'config', key: 'workspace-dependencies:/config/root', reason: primaryRuntime },
   { kind: 'config', key: 'skill-office:/config/pythonEnvironment', reason: primaryRuntime },
   ...desktopOnlyRows(
-    'Computer use is a built-in Web and Desktop setting, off by default, whose rows load the native providers and window previews; the SDK reaches Computer use through the cua-mcp profile instead.',
+    'Web and Desktop enable native Computer Use on macOS and Windows. The SDK accesses Computer Use separately through the cua-mcp profile.',
     ['ui-cua', 'cua-runtime'],
   ),
 ]

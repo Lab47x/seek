@@ -10,7 +10,7 @@ import { FsError } from '@deepseek-ai/dsh-fs'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import * as FsPolicy from '@deepseek-ai/dsh-fs-observation-policy'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { type ToolCallId, createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
+import { type ToolCallId, createAssistantMessage, createUserMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { type SessionId } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
@@ -20,8 +20,9 @@ import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as captures from '../src/capture.ts'
+import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import * as WorkspaceChanges from '../src/index.ts'
-import { changes, endTurn, scratchDir, settle, startTurn } from './support.ts'
+import { changes, endTurn, git, scratchDir, settle, startTurn } from './support.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -59,7 +60,13 @@ async function boot(environment: string) {
   await ctx.plugin(LocalFileSystem, { cwd })
   await ctx.plugin(FsPolicy)
   await ctx.plugin(ToolFs, { applyPatch: true })
-  await ctx.plugin(WorkspaceChanges)
+  const askBeforeEffects = environment === 'approval'
+  if (askBeforeEffects) {
+    git(cwd, 'init', '-q')
+    git(cwd, 'commit', '--allow-empty', '-qm', 'fixture')
+    await ctx.plugin(ApprovalService)
+  }
+  await ctx.plugin(WorkspaceChanges, { askBeforeEffects } as WorkspaceChanges.Config)
   const session = await createLiveSession(ctx, { id: brandString<SessionId>('patch-review'), meta: { cwd } })
   const signal = new AbortController().signal
   let callNumber = 0
@@ -246,5 +253,43 @@ describe.each(['non-git', 'git-unavailable'])('apply_patch Review in %s', (envir
     const [summary] = await t.finish()
     expect(summary?.files).toEqual([{ path: 'a', display: 'a', added: 1, deleted: 1 }])
     await expectDiff(t, 0, 'old\n', 'final\n')
+  })
+})
+
+describe('one-time workspace approval', () => {
+  it('allows one specific patch and refuses a changed revision or a second tool after a refusal', async () => {
+    const t = await boot('approval')
+    startTurn(t.session, 1)
+    let asks = 0
+    t.ctx.on('approval/request', async (req) => {
+      asks++
+      if (asks === 2) await t.seed('revision')
+      expect(req.toolName).toBe('apply_patch')
+      return asks === 3 ? 'rejected' as const : 'allowed-once' as const
+    })
+    expect((await t.apply(patch(add('one')))).isError).toBe(false)
+    expect(await t.bytes('one')).toBe('created\n')
+    for (const path of ['stale', 'declined', 'again']) {
+      if (path === 'again') {
+        t.session.append('user/message', createUserMessage({
+          source: { kind: 'user' }, content: [{ type: 'text', text: 'Report progress' }],
+        }), { surfaceOp: 'append' })
+      }
+      const refusal = (await t.apply(patch(add(path)))).error?.info
+      if (path === 'declined') expect(refusal).toEqual({ name: 'ApprovalError', code: 'APPROVAL_REJECTED' })
+      else expect(refusal?.code).toBe('EFFECT_WITHHELD')
+      await expect(t.bytes(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    expect(asks).toBe(3)
+    await t.read('one')
+    await t.finish()
+  })
+
+  it('withholds a write when there is no answerer', async () => {
+    const t = await boot('approval')
+    startTurn(t.session, 1)
+    expect((await t.apply(patch(add('withheld')))).error?.info?.code).toBe('APPROVAL_UNAVAILABLE')
+    await expect(t.bytes('withheld')).rejects.toMatchObject({ code: 'ENOENT' })
+    await t.finish()
   })
 })

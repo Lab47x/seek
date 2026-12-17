@@ -576,6 +576,8 @@ export class ReactLoopAgent implements Agent {
           for (const context of result.additionalContexts) {
             this.inbox.splice('next-step', this.inbox.nextStep.length, 0, [context])
           }
+          const stopped = result.results.find(call => call.result.error?.haltBatch)?.result.error
+          if (stopped) throw new LlmError(stopped.message, 'TASK_LIMIT')
           return result.concluded ? { kind: 'completed' } : null
         } catch (error: unknown) {
           if (!(error instanceof ToolBatchExecutionError)) throw error
