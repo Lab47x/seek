@@ -4,6 +4,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { remoteErrorOf, remoteMethods } from '@deepseek-ai/dsh-typert-protocol'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import SettingsController from '../src/index.ts'
+import { MemoryCredentials } from '../../../credentials/credentials/tests/memory.ts'
 import { configurationFixture } from '../../../settings/settings/tests/configuration-fixture.ts'
 
 async function boot() {
@@ -40,6 +41,11 @@ describe('settings Remote', () => {
     expect(describe).toMatchObject({ writable: true, hasDocument: true })
     expect(JSON.stringify(describe)).not.toContain('private')
     const model = describe.namespaces.find(row => row.ns === 'default-model')!
+    const dependency = describe.namespaces.find(row => row.ns === 'first')!
+    await controller.update(dependency.ns, { count: 3 }, dependency.revision)
+    await expect(controller.mutate(model.ns, [{ op: 'set', path: ['model'], value: 'wrong' }], model.revision,
+      { ns: dependency.ns, revision: dependency.revision })).rejects.toMatchObject({ code: 'settings/conflict' })
+    expect(ctx.agentDefaultModel.currentSelection().model).toBe('original')
     const saved = await controller.mutate(model.ns, [{ op: 'set', path: ['model'], value: 'next' }], model.revision)
     expect(saved.value).toEqual({ provider: 'test', model: 'next' })
     expect(ctx.agentDefaultModel.currentSelection().model).toBe('next')
@@ -48,6 +54,49 @@ describe('settings Remote', () => {
     await expect(controller.update('', {}, undefined)).rejects.toMatchObject({ code: 'gateway/bad-request' })
     await expect(controller.update('missing', {}, undefined)).rejects.toMatchObject({ code: 'settings/rejected' })
     expect((await controller.replace('default-model', {}, undefined)).value).toEqual({ provider: 'test', model: 'original' })
+  })
+
+  it('checks the committed revision and the redacted profile before every credential write', async () => {
+    const { ctx, controller } = await boot()
+    await ctx.plugin(MemoryCredentials)
+    const store = vi.spyOn(ctx.credentials, 'set')
+    const saved = await controller.update('default-model', { model: 'saved' }, undefined)
+    const guard = { ns: saved.ns, revision: saved.revision, path: ['model'], snapshot: JSON.stringify('saved') }
+    const set = (expected: typeof guard) => ctx.credentialsController.set('TEST_KEY', 'fixture', expected)
+    await expect(set({ ...guard, revision: -1 })).rejects.toMatchObject({ code: 'gateway/bad-request' })
+    await expect(set({ ...guard, snapshot: JSON.stringify('other') })).rejects.toMatchObject({ code: 'settings/conflict' })
+    await controller.update(saved.ns, { model: 'replacement' }, saved.revision)
+    await expect(set(guard)).rejects.toMatchObject({ code: 'settings/conflict' })
+    expect(store).not.toHaveBeenCalled()
+  })
+
+  it('holds the editor lock until credential storage settles and releases it after failure', async () => {
+    const { ctx, controller } = await boot()
+    await ctx.plugin(MemoryCredentials)
+    const saved = await controller.update('default-model', { model: 'saved' }, undefined)
+    const guard = { ns: saved.ns, revision: saved.revision, path: [], snapshot: JSON.stringify(saved.value) }
+    const entered = Promise.withResolvers<undefined>()
+    const resume = Promise.withResolvers<undefined>()
+    const events: string[] = []
+    vi.spyOn(ctx.credentials, 'set').mockImplementationOnce(async () => {
+      entered.resolve(undefined)
+      await resume.promise
+      events.push('store')
+      throw new Error('fixture storage unavailable')
+    })
+    const store = ctx.credentialsController.set('TEST_KEY', 'fixture', guard)
+    const failure = expect(store).rejects.toMatchObject({ code: 'credential/rejected' })
+    await Promise.race([entered.promise, store])
+    const edit = controller.update(saved.ns, { model: 'new' }, saved.revision).then((view) => {
+      events.push('edit')
+      return view
+    })
+    resume.resolve(undefined)
+    const [, next] = await Promise.all([failure, edit])
+    expect(events).toEqual(['store', 'edit'])
+    await expect(ctx.credentialsController.set('TEST_KEY', 'fixture', guard)).rejects.toMatchObject({ code: 'settings/conflict' })
+    await ctx.credentialsController.set('TEST_KEY', 'fixture', { ...guard, revision: next.revision, snapshot: JSON.stringify(next.value) })
+    expect((await ctx.credentialsController.describe(['TEST_KEY']))['TEST_KEY']?.configured).toBe(true)
   })
 
   it('reports an absent Config form service', async () => {

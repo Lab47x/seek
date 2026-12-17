@@ -286,7 +286,7 @@ describe('model discovery registry', () => {
     )).rejects.toMatchObject({
       code: 'llm/model-discovery-rejected',
       message: 'endpoint offline',
-      details: { settingsNs: 'llm-example', baseURL: 'https://gateway.example/v1' },
+      details: { settingsNs: 'llm-example' },
     })
     await expect(ctx.llm.remoteDiscoverModels(
       'llm-example',

@@ -66,6 +66,12 @@ function deepSeekNamespace(apiKeyEnv: string | null): SettingsNamespaceView {
 }
 
 function harness(options: {
+  sharedSetup?: boolean
+  savedModel?: string
+  cliEnabled?: boolean
+  interrupted?: boolean
+  refuseDefault?: boolean
+  skipped?: boolean
   provider?: boolean
   providerSettingsNs?: string
   providerActive?: boolean
@@ -87,12 +93,19 @@ function harness(options: {
   let fileConfigured = false
   const configured = options.configured ?? (() => fileConfigured)
   const apiKeyEnv = options.apiKeyEnv === undefined ? 'DEEPSEEK_API_KEY' : options.apiKeyEnv
-  const mutate = vi.fn(() => Promise.resolve(remoteOk(deepSeekNamespace(apiKeyEnv))))
+  const mutate = vi.fn(async (ns: string) => {
+    if (ns === 'agent-default-model' && options.refuseDefault) return remoteFail('default write refused')
+    return remoteOk(deepSeekNamespace(apiKeyEnv))
+  })
   const set = vi.fn((_ref: string, _value: string) => {
     if (options.setFailure !== undefined) return Promise.resolve(remoteFail(options.setFailure))
     fileConfigured = true
     return Promise.resolve(remoteOk(undefined))
   })
+  const discoverModels = vi.fn(async (_namespace: string, request: { provider?: string }) => remoteOk(
+    request.provider === 'installed' ? [{ id: 'host', name: 'host-test' }, { id: 'codex-cli/test', name: 'Codex · local' }, { id: 'demo', name: 'Demo' }]
+      : [{ id: 'first', name: 'First' }, { id: 'second', name: 'Second' }],
+  ))
   const face = {
     llm: {
       listProviders: () => {
@@ -100,7 +113,7 @@ function harness(options: {
         return Promise.resolve(remoteOk(
           options.provider === false || options.providerActive === false
             ? []
-            : [{ id: 'deepseek-official', name: 'DeepSeek' }],
+            : [{ id: 'deepseek-official', name: 'DeepSeek' }, ...options.cliEnabled ? [{ id: 'codex-cli', name: 'Codex CLI' }] : []],
         ))
       },
       listConfigurableProviders: () => Promise.resolve(remoteOk(
@@ -113,13 +126,19 @@ function harness(options: {
             settingsPath: [],
           }],
       )),
-      discoverModels: () => Promise.resolve(remoteOk([])),
+      discoverModels,
     },
     settings: {
       describe: () => Promise.resolve(remoteOk({
         writable: options.settingsWritable ?? true,
         hasDocument: false,
-        namespaces: options.settingsNamespace === false ? [] : [deepSeekNamespace(apiKeyEnv)],
+        namespaces: options.settingsNamespace === false ? [] : [deepSeekNamespace(apiKeyEnv), ...options.sharedSetup ? [
+          { ...deepSeekNamespace(null), ns: 'seek-cli', value: {
+            enabled: options.cliEnabled === true, skipSetup: options.skipped === true,
+            ...options.interrupted ? { installation: 'codex-cli/test', preferredModel: 'second' } : {},
+          } },
+          { ...deepSeekNamespace(null), ns: 'agent-default-model', value: { provider: options.savedModel ? 'codex-cli' : 'deepseek-official', model: options.savedModel ?? 'flash' } },
+        ] : []],
       })),
       mutate,
     },
@@ -139,7 +158,12 @@ function harness(options: {
     },
   }
   // The page plugin's context, scripted down to the namespaces it reaches.
-  const ctx = { remote: { ...face, models: { initializeDefaultModel: async () => ({ ok: true, value: undefined }) } } } as never
+  const ctx = { remote: { ...face, models: {
+    catalog: async () => remoteOk({ groups: [
+      { id: 'deepseek-official', models: [{ id: 'flash' }] },
+      { id: 'codex-cli', models: [{ id: 'second' }] },
+    ] }),
+    initializeDefaultModel: async () => ({ ok: true, value: undefined }) } } } as never
   const operations = createModelsOperations(ctx)
   const controller = new ModelsSettingsStore(ctx, settingsSchema, new SettingsDescribeMirror(ctx))
   const openSection = vi.fn()
@@ -166,10 +190,119 @@ function harness(options: {
     t: key => en[key],
   }
   return {
-    automatic, controller, complete, openSection, props, mutate, set,
+    automatic, controller, complete, openSection, props, mutate, set, discoverModels,
     configure: () => { fileConfigured = true },
   }
 }
+
+describe('Seek connection chooser', () => {
+  it('scans without selecting a model, then persists a confirmed CLI and model without a key', async () => {
+    const h = harness({ sharedSetup: true })
+    render(<DeepSeekOnboardingDialog {...h.props} />)
+    const codex = await screen.findByRole('button', { name: 'Codex · local' })
+    expect(screen.getByRole('button', { name: /Demo/ }).hasAttribute('disabled')).toBe(true)
+    expect(h.discoverModels).toHaveBeenCalledTimes(1)
+    expect(h.discoverModels).toHaveBeenCalledWith('seek-cli', { provider: 'installed' })
+    expect(h.mutate).not.toHaveBeenCalled()
+    fireEvent.click(codex)
+    const select = await screen.findByRole('combobox', { name: en.models })
+    expect(screen.getByText('Codex · local')).toBeTruthy()
+    expect(screen.queryByText('codex-cli')).toBeNull()
+    expect(h.mutate).not.toHaveBeenCalled()
+    expect(h.discoverModels).toHaveBeenLastCalledWith('seek-cli', { provider: 'codex-cli/test' })
+    fireEvent.change(select, { target: { value: 'second' } })
+    fireEvent.click(screen.getByRole('button', { name: en.welcomeContinue }))
+    await waitFor(() => { expect(h.complete).toHaveBeenCalledOnce() })
+    expect(h.mutate).toHaveBeenNthCalledWith(1, 'seek-cli', [
+      { op: 'set', path: ['enabled'], value: true },
+      { op: 'set', path: ['installation'], value: 'codex-cli/test' },
+      { op: 'set', path: ['preferredModel'], value: 'second' },
+      { op: 'set', path: ['skipSetup'], value: false },
+    ], 0, { ns: 'agent-default-model', revision: 0 })
+    expect(h.mutate).toHaveBeenNthCalledWith(2, 'agent-default-model', [
+      { op: 'set', path: ['provider'], value: 'codex-cli' },
+      { op: 'set', path: ['model'], value: 'second' },
+      { op: 'set', path: ['selected'], value: true },
+      { op: 'unset', path: ['reasoningEffort'] },
+    ], 0, { ns: 'seek-cli', revision: 0 })
+    expect(h.set).not.toHaveBeenCalled()
+  })
+
+  it('keeps the chosen model on a refused default write and resumes it after restart', async () => {
+    const h = harness({ sharedSetup: true, refuseDefault: true })
+    const view = render(<DeepSeekOnboardingDialog {...h.props} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Codex · local' }))
+    fireEvent.change(await screen.findByLabelText(en.models), { target: { value: 'second' } })
+    fireEvent.click(screen.getByText(en.welcomeContinue))
+    expect((await screen.findByRole('alert')).textContent).toBe('default write refused')
+    expect(screen.getByLabelText<HTMLSelectElement>(en.models).value).toBe('second')
+    expect(h.complete).not.toHaveBeenCalled()
+    view.unmount()
+    const restarted = harness({ sharedSetup: true, cliEnabled: true, interrupted: true })
+    render(<DeepSeekOnboardingDialog {...restarted.props} />)
+    expect((await screen.findByLabelText<HTMLSelectElement>(en.models)).value).toBe('second')
+    expect(restarted.mutate).not.toHaveBeenCalled()
+    expect(restarted.complete).not.toHaveBeenCalled()
+  })
+
+  it.each(['success', 'failure'])('ignores late %s after switching away from a connecting installation', async (outcome) => {
+    const h = harness({ sharedSetup: true })
+    render(<DeepSeekOnboardingDialog {...h.props} />)
+    const button = await screen.findByRole('button', { name: 'Codex · local' })
+    const delayed = Promise.withResolvers<Awaited<ReturnType<typeof h.discoverModels>>>()
+    h.discoverModels.mockImplementationOnce(() => delayed.promise)
+    fireEvent.click(button)
+    fireEvent.click(screen.getByRole('button', { name: en.rescan }))
+    await waitFor(() => { expect(h.discoverModels).toHaveBeenCalledTimes(3) })
+    fireEvent.click(button)
+    const model = await screen.findByLabelText<HTMLSelectElement>(en.models)
+    fireEvent.change(model, { target: { value: 'second' } })
+    model.focus()
+    await act(async () => {
+      if (outcome === 'success') delayed.resolve(remoteOk([{ id: 'stale', name: 'Stale' }]))
+      else delayed.reject(new Error('stale diagnostic'))
+      await delayed.promise.catch(() => undefined)
+    })
+    expect(document.activeElement).toBe(model)
+    expect(model.value).toBe('second')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(h.mutate).not.toHaveBeenCalled()
+  })
+
+  it('requires the exact saved model and offers setup even if the key store is read-only', async () => {
+    const h = harness({ sharedSetup: true, cliEnabled: true, savedModel: 'delisted', credential: { writable: false } })
+    const view = render(<DeepSeekOnboardingDialog {...h.props} />)
+    expect(await screen.findByRole('button', { name: 'Codex · local' })).toBeTruthy()
+    expect(h.complete).not.toHaveBeenCalled()
+    view.unmount()
+    const working = harness({ sharedSetup: true, cliEnabled: true, savedModel: 'second', credential: { writable: false } })
+    render(<DeepSeekOnboardingDialog {...working.props} />)
+    await waitFor(() => { expect(working.complete).toHaveBeenCalledOnce() })
+    expect(working.discoverModels).not.toHaveBeenCalled()
+  })
+
+  it('saves Skip alone, then resumes a skipped profile without scanning', async () => {
+    const h = harness({ sharedSetup: true })
+    const view = render(<DeepSeekOnboardingDialog {...h.props} />)
+    fireEvent.click(await screen.findByRole('button', { name: en.setupLater }))
+    await waitFor(() => { expect(h.complete).toHaveBeenCalledOnce() })
+    expect(h.mutate).toHaveBeenCalledWith('seek-cli', [{ op: 'set', path: ['skipSetup'], value: true }], 0)
+    expect(h.set).not.toHaveBeenCalled()
+    view.unmount()
+    const again = harness({ sharedSetup: true, skipped: true })
+    render(<DeepSeekOnboardingDialog {...again.props} />)
+    await waitFor(() => { expect(again.complete).toHaveBeenCalledOnce() })
+    expect(again.discoverModels).not.toHaveBeenCalled()
+  })
+
+  it('keeps a working provider without probing a CLI', async () => {
+    const h = harness({ sharedSetup: true, configured: () => true })
+    render(<DeepSeekOnboardingDialog {...h.props} />)
+    await waitFor(() => { expect(h.complete).toHaveBeenCalledOnce() })
+    expect(h.discoverModels).not.toHaveBeenCalled()
+    expect(h.mutate).not.toHaveBeenCalled()
+  })
+})
 
 describe('DeepSeekOnboardingDialog', () => {
   it('renders when the shell root is absent', async () => {

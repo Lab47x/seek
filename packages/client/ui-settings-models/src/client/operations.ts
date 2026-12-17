@@ -36,9 +36,12 @@ export interface ModelsOperations {
    * Store one credential literal under its reference.
    * @param ref - credential reference name.
    * @param value - the literal to store.
+   * @param guard - Saved settings for the exact provider and localized conflict message.
    * @returns the refusal message, or undefined once stored.
    */
-  storeCredential(ref: string, value: string): Promise<string | undefined>
+  storeCredential(
+    ref: string, value: string, guard: { view: SettingsNamespaceView; path: readonly string[]; conflict: string; createdEndpoint?: string },
+  ): Promise<string | undefined>
   /**
    * Remove one credential reference (idempotent).
    * @param ref - credential reference name.
@@ -51,12 +54,14 @@ export interface ModelsOperations {
    * @param ops - ordered path operations against the stored section, as the
    * wire takes them (the Remote signature owns the array).
    * @param expectedRevision - revision the draft was opened at, or undefined to write unfenced.
+   * @param dependency - optional namespace revision required by this operation.
    * @returns the write outcome the card renders from.
    */
   writeSettings(
     ns: string,
     ops: SettingsPathOpView[],
     expectedRevision: number | undefined,
+    dependency?: { ns: string; revision: number },
   ): Promise<SettingsWriteOutcome>
   /**
    * Ask a provider endpoint what models it serves.
@@ -75,16 +80,26 @@ export interface ModelsOperations {
  */
 export function createModelsOperations(ctx: ClientContext): ModelsOperations {
   return {
-    storeCredential: async (ref, value) => {
-      const response = await ctx.remote.credentials.set(ref, value)
-      return response.ok ? undefined : response.error.message
+    storeCredential: async (ref, value, guard) => {
+      const { view, path, conflict, createdEndpoint } = guard
+      const profile = path.reduce<unknown>((node, key) =>
+        node && typeof node === 'object' && Object.hasOwn(node, key) ? Reflect.get(node, key) : undefined, view.value)
+      if (createdEndpoint !== undefined && (!profile || typeof profile !== 'object'
+        || Reflect.get(profile, 'baseURL') !== createdEndpoint || Reflect.get(profile, 'apiKeyEnv') !== ref)) return conflict
+      const response = await ctx.remote.credentials.set(ref, value, {
+        ns: view.ns, revision: view.revision, path: [...path], snapshot: JSON.stringify(profile ?? null),
+      })
+      if (response.ok) return
+      return response.error.code === 'settings/conflict' ? conflict : response.error.message
     },
     removeCredential: async (ref) => {
       const response = await ctx.remote.credentials.unset(ref)
       return response.ok ? undefined : response.error.message
     },
-    writeSettings: async (ns, ops, expectedRevision) => {
-      const response = await ctx.remote.settings.mutate(ns, ops, expectedRevision)
+    writeSettings: async (ns, ops, expectedRevision, dependency) => {
+      const response = dependency
+        ? await ctx.remote.settings.mutate(ns, ops, expectedRevision, dependency)
+        : await ctx.remote.settings.mutate(ns, ops, expectedRevision)
       if (response.ok) return { kind: 'written', view: response.value }
       const { code, message } = response.error
       return code === 'settings/conflict' ? { kind: 'conflict', message } : { kind: 'refused', message }

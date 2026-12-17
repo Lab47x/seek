@@ -633,11 +633,7 @@ export class LlmRuntime extends TypertRemoteService {
       throw new RemoteError(
         'llm/model-discovery-rejected',
         error instanceof Error ? error.message : String(error),
-        {
-          settingsNs,
-          ...request.baseURL === undefined ? {} : { baseURL: request.baseURL },
-        },
-        { cause: error },
+        { settingsNs },
       )
     }
   }
@@ -832,6 +828,7 @@ export class LlmRuntime extends TypertRemoteService {
       ...inputModalities === undefined ? {} : { inputModalities },
       ...context === undefined ? {} : { context: { contextWindow: context.contextWindow } },
       ...defaultMaxTokens === undefined ? {} : { defaultMaxTokens },
+      ...resolved.supportsMaxTokens === false ? { supportsMaxTokens: false } : {},
       ...resolved.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: resolved.systemPromptUpdate },
       ...resolved.toolUpdate === undefined ? {} : { toolUpdate: resolved.toolUpdate },
     }
@@ -908,6 +905,9 @@ export class LlmRuntime extends TypertRemoteService {
     config: LlmCallConfig,
     info: LlmResolvedModelInfo,
   ): { config: LlmCallConfig; context?: LlmModelContext; modelInfo: LlmResolvedModelInfo } {
+    if (info.supportsMaxTokens === false && config.maxTokens !== undefined) {
+      throw new LlmError('This model cannot enforce maxTokens. Remove the limit or choose another provider.', 'UNSUPPORTED_OPTION')
+    }
     const defaulted = config.maxTokens === undefined && info.defaultMaxTokens !== undefined
       ? { ...config, maxTokens: info.defaultMaxTokens }
       : config

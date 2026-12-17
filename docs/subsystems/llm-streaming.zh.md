@@ -353,10 +353,12 @@ interface AppIdentity {
  * prompt count (DeepSeek's `prompt_tokens`) subtract them out.
  */
 interface TokenUsage {
+  /** Last observation from an interrupted call. Every count, including the total, is a lower bound. */
+  partial?: true
   inputTokens: number
   outputTokens: number
   /**
-   * Exact full-call total including aggregate prompt and output tokens.
+   * Full-call total including aggregate prompt and output tokens, or the observed subtotal when partial.
    *
    * Adapters preserve a provider total or derive it from authoritative
    * aggregate prompt/output counters; they omit it when unavailable or
@@ -623,6 +625,8 @@ interface LlmModelReasoningInfo {
 interface LlmResolvedModelInfo extends LlmModelInfo {
   /** Provider-owned context capacity when known. */
   context?: LlmModelContext
+  /** False when the provider cannot enforce an explicit output limit. */
+  supportsMaxTokens?: false
   /** Adapter-configured per-request output cap materialized when callers omit one. */
   defaultMaxTokens?: number
   /** Adapter-owned selectable reasoning levels when exposed. */

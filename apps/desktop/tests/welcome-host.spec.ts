@@ -32,6 +32,14 @@ const url = 'http://127.0.0.1:19387/'
 const cookie = 'dsh-auth-fixture=signed'
 
 describe('desktop welcome Web operations', () => {
+  it('delegates a keyless Seek profile to workspace model setup', async () => {
+    const host = transport()
+    host.namespaces.push({ ns: 'seek-cli', value: {} })
+    const backend = connectDesktopWelcome(url, cookie, host.send)
+    expect(await backend.read()).toMatchObject({ workspaceSetup: true, loggedIn: false, hasApiKey: false })
+  })
+
+
   it.each(['light', 'dark', 'system'] as const)('reads the live %s theme in the existing settings request', async (preference) => {
     const host = transport()
     host.namespaces.push({ ns: 'ui-theme', value: { preference } })

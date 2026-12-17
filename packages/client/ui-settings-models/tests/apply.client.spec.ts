@@ -117,14 +117,14 @@ describe('ui-settings-models apply', () => {
     }
   })
 
-  it('leaves automatic onboarding and the welcome notice to the native shell', async () => {
+  it('shares connection setup with the native shell without a second preview notice', async () => {
     vi.stubGlobal('dshDesktop', {})
     const { ctx, slots } = await bench()
     declare(slots)
     try {
       await ctx.plugin({ inject: [...inject], apply }, syncedConfig({ credentialOnboarding: true })).await()
       expect(slots.entries('settings.onboarding').map(entry => entry.options.id)).toEqual(['deepseek-official'])
-      expect(automaticSource(slots).getSnapshot()).toBe(false)
+      expect(automaticSource(slots).getSnapshot()).toBe(true)
     } finally {
       await ctx.fiber.dispose()
     }

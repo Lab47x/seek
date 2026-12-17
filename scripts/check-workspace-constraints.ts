@@ -252,8 +252,8 @@ const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
   // The Web Host mounts the default-off settings owner independently of the
   // delegation-tool instances.
   '@deepseek-ai/dsh-tool-subagent': ['lib/model-selection-settings.js'],
-  // A provider row is a separate Loader entry of the adapter package.
-  '@deepseek-ai/dsh-llm-pi-ai': ['lib/provider-row.js'],
+  // CLI connections and provider rows are separate Loader entries.
+  '@deepseek-ai/dsh-llm-pi-ai': ['lib/cli.js', 'lib/provider-row.js'],
   // A server row is a separate Loader entry of the manager package.
   '@deepseek-ai/dsh-mcp-manager': ['lib/server-row.js'],
   // The JSONL backend resolves its private verification Worker relative to
@@ -637,6 +637,12 @@ export function checkWorkspaceManifest({ dir, manifest }: WorkspaceManifest): st
       errors.push(`${label}: exports["./pipeline"] must expose lib/types/pipeline.d.ts and lib/pipeline.js`)
     }
     if (manifest.name === '@deepseek-ai/dsh-llm-pi-ai') {
+      if (!hasExportPair(manifest, './cli', './lib/types/cli.d.ts', './lib/cli.js')) {
+        errors.push(`${label}: exports["./cli"] must expose lib/types/cli.d.ts and lib/cli.js`)
+      }
+      if (manifest.exports?.['./cli/locale/*.json'] !== './locale/cli/*.json') {
+        errors.push(`${label}: exports["./cli/locale/*.json"] must be "./locale/cli/*.json"`)
+      }
       if (!hasExportPair(manifest, './provider', './lib/types/provider-row.d.ts', './lib/provider-row.js')) {
         errors.push(`${label}: exports["./provider"] must expose lib/types/provider-row.d.ts and lib/provider-row.js`)
       }

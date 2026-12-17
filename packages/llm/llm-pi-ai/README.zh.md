@@ -25,6 +25,8 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
+子路径 `@deepseek-ai/dsh-llm-pi-ai/cli` 提供 `seek-cli`。扫描只检查主机上受管理的路径，不启动程序。可设置 `SEEK_CLI_ONLY=codex` 限定扫描范围，或用 `SEEK_CODEX_PATH` 指定项目外可信的绝对路径。用 `codex login` 登录后，在设置中确认主机安装和模型。Seek 每次启动前复核安装。部署设置 `enabled: true` 且未保存安装时，只能有一个候选项。Seek 请求只读临时线程并自行分派工具。模型元数据优先于 `contextWindow` 的 128,000 令牌估计值。Codex 在发送前拒绝显式 `maxTokens`、`temperature` 和 `stop`。中断时保留已观测的部分用量。部署可调整 `discoveryTimeoutMs`、`requestTimeoutMs` 和 `graceMs`。
+
 当组合需要通过 pi-ai 的提供方目录、或通过 pi-ai 已安装目录未描述的网关路由模型请求时挂载本插件。`providers` 字典配置本条目自己的路由：每个键都是请求用 `GenerateOptions.provider` 选择的提供方路由名。需要添加路由而又不重写该字典的配置层，改为写一个[提供方条目](#add-a-route-from-another-composition-layer)。
 
 适配器接受 LLM 服务的[仅供请求使用的 user 输入](../llm/README.zh.md#use-this-package)，并可将其与持久历史混用。user 身份与来源不会进入 pi-ai 内容；assistant 回放元数据和工具调用关联仍由持久消息携带。

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import Schema from '@deepseek-ai/schemastery'
 import { Context } from '@deepseek-ai/cordis'
 import { bindSnapshotSelector, RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
-import type { SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
+import type { SettingsNamespaceView, SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { ModelsSection, providerCopy } from '../src/client/ModelsSection.tsx'
 import type { ModelsSectionInjected, ModelsSectionProps } from '../src/client/ModelsSection.tsx'
@@ -115,7 +115,13 @@ function scriptedFace(options: {
   }
   const namespace = piAiNamespace(providers, options.userProviders ?? providers, options.baseProviders ?? {})
   const discover = options.discover ?? vi.fn(() => Promise.resolve(ok([])))
-  const mutate = options.mutate ?? vi.fn(() => Promise.resolve(remoteOk(namespace)))
+  const mutate = options.mutate ?? vi.fn((_ns: string, ops: SettingsPathOpView[]) => {
+    const first = ops[0]
+    if (first?.op === 'set' && first.path.length === 2 && first.path[0] === 'providers') {
+      return Promise.resolve(remoteOk(piAiNamespace({ ...providers, [first.path[1]!]: first.value })))
+    }
+    return Promise.resolve(remoteOk(namespace))
+  })
   const set = options.set ?? vi.fn(() => Promise.resolve(remoteOk(undefined)))
   const face = {
     llm: {
@@ -1271,6 +1277,20 @@ describe('hand-declared providers', () => {
     expect(initialize).not.toHaveBeenCalled()
   })
 
+  it('refuses a replacement endpoint in the first profile response before sending the key', async () => {
+    const replaced = piAiNamespace({ acme: { apiKeyEnv: 'ACME_API_KEY', baseURL: 'https://other.test' } })
+    const { set, onClose } = mountCard({}, { mutate: vi.fn(async () => remoteOk(replaced)) })
+    fireEvent.change(screen.getByLabelText(en.customRoute), { target: { value: 'acme' } })
+    fireEvent.change(screen.getByLabelText(en.baseUrl), { target: { value: 'https://acme.test' } })
+    fireEvent.change(screen.getByLabelText(en.keyInput), { target: { value: 'fixture' } })
+    fireEvent.click(screen.getByRole('button', { name: en.addModel }))
+    fireEvent.change(screen.getByLabelText(`${en.modelId} 1`), { target: { value: 'm' } })
+    fireEvent.click(screen.getByText(en.create))
+    await screen.findByText(en.conflict)
+    expect(set).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it('writes the whole profile and the key under the derived reference', async () => {
     const { mutate, set, onClose } = mountCard()
 
@@ -1302,7 +1322,7 @@ describe('hand-declared providers', () => {
       // meanwhile makes this a conflict rather than an overwrite.
       expectedRevision: 7,
     })
-    expect(set).toHaveBeenCalledWith('ACME_GATEWAY_API_KEY', 'gw-key')
+    expect(set).toHaveBeenCalledWith('ACME_GATEWAY_API_KEY', 'gw-key', expect.objectContaining({ ns: 'llm-pi-ai' }))
   })
 
   it('scopes each card to fields a provider can actually own', async () => {
@@ -1568,7 +1588,9 @@ describe('hand-declared providers', () => {
     const set = vi.fn()
       .mockResolvedValueOnce(remoteFail('credential store is read-only'))
       .mockResolvedValueOnce(remoteOk(undefined))
-    const { mutate, onClose } = mountCard({}, { set })
+    const { mutate, onClose } = mountCard({}, { set, providers: {
+      acme: { apiKeyEnv: 'ACME_API_KEY', baseURL: 'https://acme.test/v1' },
+    } })
 
     fireEvent.change(screen.getByLabelText(en.customRoute), { target: { value: 'acme' } })
     fireEvent.change(screen.getByLabelText(en.baseUrl), { target: { value: 'https://acme.test/v1' } })
@@ -1582,7 +1604,7 @@ describe('hand-declared providers', () => {
     expect(onClose).not.toHaveBeenCalled()
     expect(mutate).toHaveBeenCalledTimes(1)
     // The key is stored trimmed, matching the editor.
-    expect(set).toHaveBeenNthCalledWith(1, 'ACME_API_KEY', 'gw-key')
+    expect(set).toHaveBeenNthCalledWith(1, 'ACME_API_KEY', 'gw-key', expect.objectContaining({ ns: 'llm-pi-ai' }))
 
     // The provider exists now, so the fields describing it are settled and
     // only the key can still be corrected.
@@ -1597,7 +1619,59 @@ describe('hand-declared providers', () => {
     // first write superseded, so the Host would answer settings-conflict and
     // the key could never be stored from here at all.
     expect(mutate).toHaveBeenCalledTimes(1)
-    expect(set).toHaveBeenNthCalledWith(2, 'ACME_API_KEY', 'gw-key-2')
+    expect(set).toHaveBeenNthCalledWith(2, 'ACME_API_KEY', 'gw-key-2', expect.objectContaining({ ns: 'llm-pi-ai' }))
+  })
+
+  it.each([false, true])('rechecks the committed profile after a failed key write, replaced = %s', async (replaced) => {
+    const set = vi.fn().mockResolvedValueOnce(remoteFail('key refused'))
+      .mockResolvedValueOnce(replaced ? remoteFail('stale profile', 'settings/conflict') : remoteOk(undefined))
+    const saved = piAiNamespace({ acme: { apiKeyEnv: 'ACME_API_KEY', baseURL: 'https://acme.test/v1' } })
+    const mutate = vi.fn(async () => remoteOk(saved))
+    const scripted = scriptedFace({ set, mutate, providers: {
+      acme: { apiKeyEnv: 'ACME_API_KEY', baseURL: replaced ? 'https://other.test' : 'https://acme.test/v1' },
+    } })
+    const onCreated = vi.fn()
+    const card = (taken: string[]) => <CustomProviderCard
+      taken={taken} protocols={PROTOCOLS} reasoningLevels={LEVELS} revision={3} operations={operationsWith(scripted.face)}
+      t={t} readOnly={false} onClose={vi.fn()} onCreated={onCreated}
+    />
+    const view = render(card([]))
+    fireEvent.change(screen.getByLabelText(en.customRoute), { target: { value: 'acme' } })
+    fireEvent.change(screen.getByLabelText(en.baseUrl), { target: { value: 'https://acme.test/v1' } })
+    fireEvent.change(screen.getByLabelText(en.keyInput), { target: { value: 'credential' } })
+    fireEvent.click(screen.getByRole('button', { name: en.addModel }))
+    fireEvent.change(screen.getByLabelText(`${en.modelId} 1`), { target: { value: 'm' } })
+    fireEvent.click(screen.getByText(en.create))
+    await screen.findByText('key refused')
+    view.rerender(card(['acme']))
+    expect(screen.queryByText(en.customRouteTaken)).toBeNull()
+    fireEvent.click(screen.getByText(en.create))
+    if (replaced) {
+      await screen.findByText(en.conflict)
+      expect(onCreated).not.toHaveBeenCalled()
+    } else {
+      await waitFor(() => { expect(onCreated).toHaveBeenCalledWith('acme', 3, 'https://acme.test/v1') })
+    }
+    expect(set).toHaveBeenCalledTimes(2)
+    const guard = { ns: saved.ns, revision: saved.revision, path: ['providers', 'acme'],
+      snapshot: JSON.stringify({ apiKeyEnv: 'ACME_API_KEY', baseURL: 'https://acme.test/v1' }) }
+    expect(set).toHaveBeenNthCalledWith(1, 'ACME_API_KEY', 'credential', guard)
+    expect(set).toHaveBeenNthCalledWith(2, 'ACME_API_KEY', 'credential', guard)
+    expect(mutate).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the editor draft and refuses an embedded password before sending credentials', async () => {
+    const { mutate, discover, set } = await mountSection()
+    openEditor('openai')
+    discover.mockClear()
+    fireEvent.change(screen.getByLabelText(en.keyInput), { target: { value: 'KEY_MARKER' } })
+    fireEvent.change(screen.getByLabelText(en.baseUrl), { target: { value: 'https://user:URL_PASSWORD@example.test' } })
+    fireEvent.click(screen.getByText(en.apply))
+    expect(screen.getByText(en.customBaseUrlInvalid)).toBeTruthy()
+    expect(screen.getByLabelText<HTMLInputElement>(en.keyInput).value).toBe('KEY_MARKER')
+    expect(discover).not.toHaveBeenCalled()
+    expect(mutate).not.toHaveBeenCalled()
+    expect(set).not.toHaveBeenCalled()
   })
 
   it('reports the created provider when cancelled after its profile landed', async () => {
@@ -1700,8 +1774,9 @@ describe('hand-declared providers', () => {
     expect(screen.getByText(en.customRouteTaken).className).toMatch(/error/)
   })
 
-  it.each(['not-a-url', 'localhost:11434', 'ftp://gateway.acme.example/v1'])(
-    'rejects the non-HTTP base URL %j before discovery or creation', (baseURL) => {
+  it.each(['not-a-url', 'localhost:11434', 'ftp://gateway.acme.example/v1', 'http://remote.example/v1',
+    'https://user:URL_PASSWORD@example.test/api', 'https://user@example.test/api', 'https://example.test?token=URL_PASSWORD'])(
+    'rejects unsafe base URL %j before discovery or creation', (baseURL) => {
       const { discover, mutate } = mountCard()
       fireEvent.change(screen.getByLabelText(en.customRoute), { target: { value: 'acme' } })
       fireEvent.click(screen.getByRole('button', { name: en.addModel }))

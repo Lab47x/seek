@@ -1,6 +1,6 @@
 /** Product-wide, versioned preview notice. */
 
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -12,6 +12,7 @@ import css from './WelcomeNotice.module.css'
 
 /** Registration-side dependencies of {@link WelcomeNotice}. */
 export interface WelcomeNoticeInjected {
+  sharedSetup?: () => Promise<boolean>
   hooks: {
     /** Durable acknowledgement state. */
     welcome: SnapshotStore<WelcomeNoticeState>
@@ -32,7 +33,8 @@ export type WelcomeNoticeProps =
  * @returns the welcome modal or null while the step decides not to show.
  */
 export function WelcomeNotice(props: WelcomeNoticeProps): ReactNode {
-  const { complete, controller, useWelcome, t } = props
+  const { complete, controller, useWelcome, t, sharedSetup } = props
+  const [checked, setChecked] = useState(sharedSetup === undefined)
   const state = useWelcome(snapshot => snapshot)
   const finished = useRef(false)
   const finish = useCallback((): void => {
@@ -42,8 +44,17 @@ export function WelcomeNotice(props: WelcomeNoticeProps): ReactNode {
   }, [complete])
 
   useEffect(() => {
+    if (!checked && sharedSetup) {
+      let active = true
+      void sharedSetup().then((shared) => {
+        if (!active) return
+        if (shared) finish()
+        else setChecked(true)
+      })
+      return () => { active = false }
+    }
     if (state.status === 'idle') void controller.load()
-  }, [controller, state.status])
+  }, [controller, state.status, checked, sharedSetup, finish])
 
   useEffect(() => {
     if (state.acknowledged) finish()
@@ -55,7 +66,7 @@ export function WelcomeNotice(props: WelcomeNoticeProps): ReactNode {
 
   const onAcknowledge = useCallback((): void => { void acknowledge() }, [acknowledge])
 
-  if (state.status === 'idle' || state.status === 'loading' || state.acknowledged) return null
+  if (!checked || state.status === 'idle' || state.status === 'loading' || state.acknowledged) return null
 
   const paragraphs = t('welcomeBody').split('\n\n')
 

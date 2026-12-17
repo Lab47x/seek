@@ -36,6 +36,8 @@ kind: "package-reference"
 
 `insert()` 或 `editRow()` 写入的行在写入后必须处于激活状态，已停用的行除外。该行启动失败或等待服务时，调用以激活诊断拒绝，文件恢复为之前的内容。
 
+若操作依赖当前配置，请使用 `withCurrentConfiguration(run)`。编辑器持有 profile 和 home 的文件锁并重新加载两层补丁，在操作结束之前阻止热重载。操作不能重入编辑器。
+
 <a id="understand-the-implementation"></a>
 ## 理解实现
 

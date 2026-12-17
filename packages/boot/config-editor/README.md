@@ -36,6 +36,8 @@ Callers that manage rows have three more operations. `insert()` appends a row to
 
 A row that `insert()` or `editRow()` writes must be active afterwards unless it is switched off. When the row fails to start or waits for a service, the call rejects with the activation diagnostic, and the file gets its prior content back.
 
+Use `withCurrentConfiguration(run)` when an operation depends on the current profile. The editor reloads profile and home patches under both file locks and excludes hot reloads until the operation settles. The operation cannot reenter the editor.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

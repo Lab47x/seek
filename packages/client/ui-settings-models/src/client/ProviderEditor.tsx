@@ -35,7 +35,7 @@ import {
   DeepSeekModelsEditor, modelDrafts, validateDeepSeekModels,
 } from './DeepSeekModelsEditor.tsx'
 import type { DeepSeekModelsValidationFailure } from './DeepSeekModelsEditor.tsx'
-import { apiKeyFailure } from './apiKey.ts'
+import { apiKeyFailure, validEndpoint } from './apiKey.ts'
 import { EditorFooter } from './EditorFooter.tsx'
 import { FoldSection } from './FoldSection.tsx'
 import { ModelListEditor } from './ModelListEditor.tsx'
@@ -123,6 +123,8 @@ export interface ProviderEditorProps {
   submitBusyLabelKey?: keyof typeof en
   /** Close the editor; `changed` reports whether an Apply committed. */
   onClose: (changed: boolean) => void
+  /** Continue setup at the exact provider revision that accepted the draft. */
+  onApplied?: (revision: number, endpoint?: string) => void
   /** Called on a credential form submission before the save starts. */
   onSubmitCredential?: () => void
   /**
@@ -239,7 +241,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
   const [committedOriginal, setCommittedOriginal] = useState<unknown>(
     () => schema.getPath(namespace.user, settingsPath),
   )
-  const [expectedRevision, setExpectedRevision] = useState(() => namespace.revision)
+  const [committedView, setCommittedView] = useState(namespace)
   const root = useMemo(() => schema.rehydrate(namespace.schema), [namespace.schema, schema])
   const node = useMemo(() => schema.nodeAtPath(root, settingsPath), [root, schema, settingsPath])
   const fallback = schema.getPath(namespace.value, settingsPath)
@@ -322,6 +324,8 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
   const keyRequirementQuiet = protocolKeyMissing && !refused.keyMissing
   // An edited-but-unsaved endpoint, and a key typed but not yet stored.
   const probeBaseURL = stringAt(draft, 'baseURL') ?? stringAt(fallback, 'baseURL')
+  const invalidEndpoint = probeBaseURL !== undefined && !validEndpoint(probeBaseURL)
+  const probeFailure = keyRemoval !== undefined ? 'keyRemovePending' : shownKeyFailure
   const probe = {
     settingsNs: adapterNs,
     // Naming the route lets an adapter that already describes it answer from
@@ -337,7 +341,8 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
    * descriptor, so a wholesale replace rebuilt from it could delete fields
    * outside the card. Ops name only the fields this card can see.
    */
-  const applyOnce = async (): Promise<SaveFailure | undefined> => {
+  const applyOnce = async (): Promise<SaveFailure | number> => {
+    let view = committedView
     const ns = namespace.ns
     // Removing a catalog route's conventional reference restores native auth.
     // Other aliases and custom routes keep their named environment fallback.
@@ -380,31 +385,33 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
       setKeyDraft({ ...keyRemoval, removed: true })
     }
     if (ops.length > 0) {
-      const written = await operations.writeSettings(ns, ops, expectedRevision)
+      const written = await operations.writeSettings(ns, ops, view.revision)
       if (written.kind === 'conflict') return { message: t('conflict') }
       if (written.kind !== 'written') return { message: written.message, refused: true }
       setCommittedOriginal(schema.getPath(written.view.user, settingsPath))
-      setExpectedRevision(written.view.revision)
+      view = written.view
+      setCommittedView(view)
       setDraft(next)
     }
     if (keyValue.length > 0) {
-      const stored = await operations.storeCredential(keyRef, keyValue)
+      const stored = await operations.storeCredential(keyRef, keyValue, { view, path: settingsPath, conflict: t('conflict') })
       if (stored !== undefined) return { message: stored }
     }
     setKeyDraft('')
-    return undefined
+    return view.revision
   }
 
   const apply = async (): Promise<void> => {
     setBusy(true)
     setFailure(undefined)
     try {
-      const failure = await applyOnce()
-      if (failure !== undefined) {
-        setFailure(failure)
+      const result = await applyOnce()
+      if (typeof result !== 'number') {
+        setFailure(result)
         return
       }
-      onClose(true)
+      if (props.onApplied) props.onApplied(result, probeBaseURL ?? props.defaultBaseURL)
+      else onClose(true)
     } finally {
       setBusy(false)
     }
@@ -470,10 +477,10 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
   }, [schema])
 
   const submit = useCallback((): void => {
-    if ((props.credentialOnly !== true && modelFailure !== undefined)
+    if (invalidEndpoint || (props.credentialOnly !== true && modelFailure !== undefined)
       || retryFailure !== undefined || shownKeyFailure !== undefined) {
       // The retry fields sit in a fold that may be closed; the model list unfolds its own rows.
-      if (retryFailure !== undefined) setCustomizedOpen(true)
+      if (invalidEndpoint || retryFailure !== undefined) setCustomizedOpen(true)
       setRefused({ attempt: refused.attempt + 1, keyMissing: protocolKeyMissing })
       return
     }
@@ -481,7 +488,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
     void apply()
   }, [
     apply, modelFailure, protocolKeyMissing, props.credentialOnly, props.onSubmitCredential, refused.attempt,
-    retryFailure, shownKeyFailure,
+    invalidEndpoint, retryFailure, shownKeyFailure,
   ])
 
   if (node === undefined) {
@@ -589,7 +596,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
                     reasoningLevelsOnly={reasoning.levelsOnly}
                     defaultInput={Array.isArray(defaultInput) ? defaultInput : undefined}
                     probe={probe}
-                    probeBlocked={keyRemoval !== undefined ? 'keyRemovePending' : shownKeyFailure}
+                    probeBlocked={invalidEndpoint ? 'customBaseUrlInvalid' : probeFailure}
                     operations={operations}
                     onBusyChange={setListBusy}
                   />
@@ -633,12 +640,14 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
                       : baseURL === undefined ? t(endpointEnv.length > 0 ? 'baseUrlConfigured' : 'baseUrlDefault')
                         : t('baseUrlPlaceholder').replace('{url}', () => baseURL)}
                     aria-describedby={endpointHint === undefined ? undefined : `${props.provider}-endpoint-hint`}
+                    aria-invalid={invalidEndpoint}
                     aria-label={t('baseUrl')}
                     disabled={disabled}
                     onChange={(event) => {
                       setField('baseURL', event.target.value === '' ? undefined : event.target.value)
                     }}
                   />
+                  {invalidEndpoint && <p className={styles['error']}>{t('customBaseUrlInvalid')}</p>}
                   {endpointHint === undefined ? null : <span id={`${props.provider}-endpoint-hint`} className={styles['advancedHint']}>{endpointHint}</span>}
                 </div>
                 {/* The protocol sits beside the endpoint it describes, as it does

@@ -47,7 +47,7 @@ kind: "package-reference"
 
 ### 读取与更改默认值
 
-`currentSelection()` 为新创建的 agent 返回一份独立的 `{ provider, model, reasoningEffort? }`；`saveSelection()` 为后续 agent 保存完整选择。
+`currentSelection()` 为新创建的 agent 返回一份独立的 `{ provider, model, reasoningEffort? }`；`saveSelection()` 为后续 agent 保存完整选择。显式保存会标记选择，即使与继承的默认值相同。初始化会在编辑锁内检查标记与继承值。
 
 ```text
 const selection = ctx.agentDefaultModel.currentSelection()

@@ -110,6 +110,8 @@ export function joinProviderDirectory(
 export interface ProviderRow {
   /** Account route has usable credentials for the configured inference origin. */
   accountAvailable?: boolean
+  /** Advertised model ids when the profile has a default model to check. */
+  listedModels?: readonly string[]
   /** The directory entry (route id, display name, settings address, live state). */
   entry: ProviderDirectoryEntry
   /** Whether any layer configures this provider (its profile resolves). */
@@ -242,6 +244,19 @@ export class ModelsSettingsStore {
   ) {}
 
   /**
+   * Read a saved provider's models for first-run selection.
+   * @param provider - route just added by the Models editor.
+   * @returns catalog entries or a safe Host diagnostic.
+   */
+  async modelsFor(provider: string): Promise<import('./operations.ts').ModelDiscoveryOutcome> {
+    const catalog = await this.ctx.remote.models.catalog()
+    if (!catalog.ok) return { kind: 'refused', message: catalog.error.message }
+    const failure = catalog.value.failures.find(entry => entry.id === provider)
+    if (failure) return { kind: 'refused', message: failure.message }
+    return { kind: 'found', models: catalog.value.groups.find(group => group.id === provider)?.models ?? [] }
+  }
+
+  /**
    * Refresh the whole page snapshot: the provider directory and the mirror's
    * settings answer in parallel, then one batched credential describe over
    * every referenced ref. Provider failure or absence of an initial settings
@@ -301,11 +316,15 @@ export class ModelsSettingsStore {
         credential: undefined,
       }
     })
-    if (rows.some(row => row.entry.provider === 'deepseek-account')) {
+    if (namespaces.has('agent-default-model')
+      || rows.some(row => row.entry.provider === 'deepseek-account' || row.entry.provider === 'codex-cli')) {
       const catalog = await this.ctx.remote.models.catalog()
       for (const row of rows) {
-        if (row.entry.provider === 'deepseek-account') row.accountAvailable = catalog.ok
-          && catalog.value.groups.some(group => group.id === 'deepseek-account' && group.models.length > 0)
+        const group = catalog.ok ? catalog.value.groups.find(entry => entry.id === row.entry.provider) : undefined
+        if (namespaces.has('agent-default-model')) row.listedModels = group?.models.map(model => model.id) ?? []
+        if (row.entry.provider === 'deepseek-account' || row.entry.provider === 'codex-cli') {
+          row.accountAvailable = group !== undefined && group.models.length > 0
+        }
       }
     }
     const refs = [...new Set(rows.filter(row => row.entry.provider !== 'deepseek-account').flatMap(row =>
@@ -377,7 +396,7 @@ export class ModelsSettingsStore {
  */
 export function providerUsable(row: ProviderRow): boolean {
   if (!row.entry.active) return false
-  if (row.entry.provider === 'deepseek-account') return row.accountAvailable === true
+  if (row.entry.provider === 'deepseek-account' || row.entry.provider === 'codex-cli') return row.accountAvailable === true
   if (row.apiKeyEnv === undefined) return true
   return row.credential?.configured === true
 }
@@ -388,6 +407,7 @@ export type OnboardingReadiness =
   | { kind: 'adapter-absent' }
   | { kind: 'provider-ready' }
   | { kind: 'credential-missing' }
+  | { kind: 'setup-required' }
   | {
     kind: 'unavailable'
     reason:
@@ -399,12 +419,8 @@ export type OnboardingReadiness =
   }
 
 /**
- * Project first-run readiness from the provider/settings/credential join used
- * by the Models page. The step exists to leave the user with a model to talk
- * to, so ANY usable provider ends it; only when none exists does the official
- * DeepSeek route — the one route the prompt can offer a key field for — decide
- * whether prompting can help. A missing official configurable-provider
- * declaration means the adapter is not repairable by navigating to Models.
+ * A profile with a default is ready only when that exact model is usable.
+ * Profiles without a default namespace can start with any working provider.
  * @param state - current shared Models join snapshot.
  * @returns the onboarding state without reading a parallel fact source.
  */
@@ -418,7 +434,13 @@ export function onboardingReadiness(state: ModelsSettingsState): OnboardingReadi
       reason: 'load-failed',
     }
   }
-  if (state.rows.some(providerUsable)) return { kind: 'provider-ready' }
+  const defaults = state.namespaces.get('agent-default-model')
+  if (defaults) {
+    const { provider, model } = defaults.value as { provider: string; model: string }
+    const selected = state.rows.find(row => row.entry.provider === provider)
+    if (selected?.listedModels?.includes(model) && providerUsable(selected)) return { kind: 'provider-ready' }
+    if (state.writable && state.namespaces.has('seek-cli')) return { kind: 'setup-required' }
+  } else if (state.rows.some(providerUsable)) return { kind: 'provider-ready' }
   const row = state.rows.find(candidate =>
     candidate.entry.provider === 'deepseek-official'
     && candidate.entry.settingsNs === 'llm-deepseek'

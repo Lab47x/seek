@@ -4,6 +4,11 @@
   name: '@deepseek-ai/dsh-llm-deepseek-api-key'
   disabled: true
 
+# Exercise opt-in delivery receipts only against the keyless replay adapter.
+- id: session-log-deepseek
+  config:
+    enabled: true
+
 - insert:
     - id: llm-replay
       name: '@deepseek-ai/dsh-llm-replay'

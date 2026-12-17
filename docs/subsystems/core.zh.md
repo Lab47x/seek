@@ -529,9 +529,10 @@ currentSelection(): ModelSelection
  * editor keeps its composition entry. Saves commit in submission order; a failed
  * save rejects its caller without blocking later saves.
  * @param next - resolved selection accepted by an entry point.
+ * @param mode - initialize only an untouched profile under the editor lock. Explicit saves always replace it.
  * @returns fulfillment after the optional profile write settles.
  */
-async saveSelection(next: ModelSelection): Promise<void>
+async saveSelection(next: ModelSelection, mode: 'explicit' | 'initialize' = 'explicit'): Promise<void>
 ```
 
 Source: [`packages/core/agent-default-model/src/index.ts`](../../packages/core/agent-default-model/src/index.ts)

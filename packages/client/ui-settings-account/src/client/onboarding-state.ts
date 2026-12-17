@@ -210,7 +210,8 @@ export class DesktopOnboardingController {
       this.failedWrite = undefined
       this.error = null
     }
-    const done = progress.step === 'done'
+    const sharedSetup = this.settings.getSnapshot().view?.namespaces.some(entry => entry.ns === 'seek-cli') === true
+    const done = sharedSetup || progress.step === 'done'
     const unavailable = host.status === 'unavailable' || (host.status === 'ready' && !host.writable)
     const readFailed = host.status === 'loading' && this.settings.getSnapshot().error !== null
     const accountFailed = account === undefined && snapshot.failed

@@ -15,7 +15,7 @@ const PROFILE_NAME = '小鲸'
 const HEADLINE_SLOT = '[data-slot="conversation.hero.headline"]'
 /** Where the headline slot forwards the default headline; a greeting replaces it. */
 const DEFAULT_HEADLINE_OUTLET = '[data-slot-children="conversation.hero.headline"]'
-/** The title group: what the headline slot renders, followed by the preview badge. */
+/** The title group: what the headline slot renders, without a badge. */
 const TITLE_GROUP = `span:has(> ${HEADLINE_SLOT})`
 const EXPECTED_DIR = fileURLToPath(new URL('./expected/home-greeting', import.meta.url))
 
@@ -65,7 +65,7 @@ describe('account greeting on the blank home of the default web profile', () => 
     }
   })
 
-  it('records the title of each part of the day and daytime line with its preview badge, and the default one in a second that does not greet', async () => {
+  it('records the title of each part of the day and daytime line without a preview badge, and the default one in a second that does not greet', async () => {
     const observations: string[] = []
     for (const [locale, localTime, greets] of HOMES) {
       const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale, timezoneId: 'Asia/Shanghai' })

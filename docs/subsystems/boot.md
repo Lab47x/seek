@@ -165,6 +165,12 @@ entries(): Entry[]
  */
 configuration(): Array<{ entry: Entry; inherited: Record<string, unknown>; override: Record<string, unknown>; inserted: boolean }>
 
+/**
+ * Reload the profile and hold the profile, home and hot reload locks during one dependent operation.
+ * @param run - Called once after reconciliation. It must not reenter the editor. A rejection releases the locks and propagates.
+ */
+async withCurrentConfiguration(run: () => Promise<void>): Promise<void>
+
 /** Validate, persist, and reconcile a plugin's next config; ordinary fields keep normal lifecycle rules.
  * @param entry Current Loader entry, also used to detect replacement during the write.
  * @param change Derive a raw config from the current entry and its inherited layer.
