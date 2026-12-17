@@ -1000,6 +1000,8 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   SkillSummary: 'skills.md',
   SaveTextSpill: 'spill.md',
   SpillRef: 'spill.md',
+  CodingPhaseEvidence: 'subagent.md',
+  CodingPhaseRequest: 'subagent.md',
   SubagentActivation: 'subagent.md',
   SubagentActivationSpec: 'subagent.md',
   AgentMessageSource: 'subagent.md',

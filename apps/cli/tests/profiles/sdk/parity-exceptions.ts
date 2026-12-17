@@ -5,9 +5,12 @@
 import type { ParityException } from './parity.ts'
 
 const modelSelection = 'Desktop enables subagent model selection and discovery; SDK delegation inherits the caller model by default.'
+const codingPhases = 'Desktop Standard enables the checked coding workflow with Git evidence. The plain SDK delegates through its regular subagent tool.'
 const taskLimits: readonly ParityException[] = [
   { kind: 'config', key: 'token-meter:/config',
     reason: 'Desktop enables a shared task budget for interactive work. Both SDK profiles leave task limits to the caller.' },
+  { kind: 'config', key: 'subagent:/config',
+    reason: 'Desktop restricts workers to a single local level with four active children. Both SDK profiles retain the provider defaults.' },
 ]
 const webSurface = 'Desktop tells the model about the Web GUI that serves it; the SDK has no graphical surface.'
 const harnessSource = 'Desktop composes harness-dev-context to name the Harness checkout that serves its GUI; SDK embedders do not run the GUI.'
@@ -18,6 +21,8 @@ const sdkTransport = 'The SDK serves JSON-RPC over stdio instead of a Web server
 /** Every accepted difference; an entry that no longer matches an observed difference fails the comparison. */
 export const parityExceptions: readonly ParityException[] = [
   ...taskLimits,
+  { kind: 'tool', key: 'coding_phase', side: 'desktop', reason: codingPhases },
+  { kind: 'config', key: 'tool-subagent:/config/codingPhases', reason: codingPhases },
   { kind: 'tool', key: 'list_subagent_models', side: 'desktop', reason: modelSelection },
   { kind: 'schema', key: 'subagent:/parameters/properties/provider', reason: modelSelection },
   { kind: 'schema', key: 'subagent:/parameters/properties/model', reason: modelSelection },

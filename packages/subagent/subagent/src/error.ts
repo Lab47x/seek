@@ -11,6 +11,8 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
  * reuse one only when the consumer action is the same.
  */
 export type SubagentErrorCode =
+  /** The requested phase lacks current dependencies, owned paths or reproducible evidence. */
+  | 'PHASE_BLOCKED'
   /** A provider registration or a request needs a capability the selected backend lacks. */
   | 'UNSUPPORTED_CAPABILITY'
   /** A provider with the same name is already registered. */

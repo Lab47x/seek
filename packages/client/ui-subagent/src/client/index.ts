@@ -5,6 +5,7 @@ import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ComposerChainProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { IconAgentsOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { PhaseEvidence, type PhaseEvidenceActions } from './PhaseEvidence.tsx'
 import { SubagentHeaderLineage } from './SubagentHeaderLineage.tsx'
 import { subagentActivities, type SubagentCatalogInjected } from './SubagentCatalog.tsx'
 import { SubagentRowActions, type SubagentRowActionsInjected } from './SubagentRowActions.tsx'
@@ -12,6 +13,7 @@ import {
   SubagentReadOnlyComposer, type SubagentReadOnlyMatch,
 } from './SubagentReadOnlyComposer.tsx'
 import { registerSidebarChat, subagentChatAddress } from './sidebar-chat/index.tsx'
+import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -153,6 +155,25 @@ export function apply(ctx: ClientContext): void {
       key: 'subagents',
     }, SubagentActivityIcon),
   )
+  ctx.slots.inject('conversation.session.panel.activity.item.content', () => ctx.slots.register({
+    name: 'conversation.session.panel.activity.item.content',
+    key: 'subagents',
+    locale: NS,
+    inject: (id: SessionId): PhaseEvidenceActions => ({
+      async retryPhase(receipt) {
+        const session = ctx.sessions.binding(id)?.session
+        const current = ctx.sessions.list.getSnapshot().projectionsBySession[id]?.values.codingPhases
+        if (session === undefined || session.getSnapshot().running || current?.active !== null
+          || current.entries.at(-1)?.childId !== receipt.childId || receipt.status !== 'blocked' || receipt.next === 'done') {
+          return false
+        }
+        const remote = ctx.get('remote')
+        if (remote === undefined) return false
+        const result = await remote.subagents.retryPhase({ sessionId: id, childId: receipt.childId })
+        return result.ok && result.value.accepted
+      },
+    }),
+  }, PhaseEvidence))
   const rowActions: SubagentRowActionsInjected = { openChildAside }
   ctx.slots.inject(
     'conversation.session.panel.activity.item.actions',

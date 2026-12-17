@@ -8,6 +8,9 @@ import type { SessionListState, SessionProjectionSnapshot, SessionSummary } from
 import type { SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { SubagentRowActions, type SubagentRowActionsProps } from '../src/client/SubagentRowActions.tsx'
+import type { CodingPhaseEvidence } from '@deepseek-ai/dsh-subagent/client'
+import { PhaseEvidence, type PhaseEvidenceProps } from '../src/client/PhaseEvidence.tsx'
+import { subagentActivities } from '../src/client/SubagentCatalog.tsx'
 import { en } from '../src/client/locales.ts'
 
 afterEach(() => {
@@ -59,6 +62,42 @@ function mount(itemId: string) {
 }
 
 describe('SubagentRowActions', () => {
+  it('expands a failed handoff to its actual test and retries without opening the worker', async () => {
+    const receipt: CodingPhaseEvidence = {
+      kind: 'coding-phase', objective: 'Fix addition', phase: 'verify', childId: sid('worker'), base: 'a'.repeat(40),
+      revision: 'b'.repeat(40), paths: ['sum.js'], changed: [], check: 'node test.js', exitCode: 2,
+      checkout: 'f'.repeat(64) as CodingPhaseEvidence['checkout'], policy: 'e'.repeat(64),
+      instruction: 1, directory: 0, checkCallId: null, outcome: 'inconclusive', duplicate: false, mutations: [],
+      usage: { calls: 2, tools: 1, refused: 0, input: 20, output: 10, cached: 0, incomplete: false },
+      blockerCode: 'worker', answer: 'Test unavailable', blocker: 'Missing runner', status: 'blocked', next: 'verify',
+    }
+    const codingPhases = { active: null, entries: [receipt] }
+    const root = TREE.projectionsBySession[ROOT]!
+    const projections = { ...TREE.projectionsBySession, [ROOT]: { ...root, values: { ...root.values, codingPhases } } }
+    const openHandler = vi.fn(() => vi.fn())
+    const items = subagentActivities(projections, TREE.byId, new Map(), ROOT, { t, openHandler })
+    expect(items[0]).toMatchObject({ action: { kind: 'expand' }, status: 'failed', text: 'Verify · Blocked' })
+    expect(items[1]?.action?.kind).toBe('goto')
+    const retryPhase = vi.fn(async () => true)
+    const props = {
+      itemId: 'worker', retryPhase, useProjection: () => codingPhases, useSession: () => false, useAccess: () => true, t,
+    } as PhaseEvidenceProps
+    const view = render(<PhaseEvidence {...props} />)
+    expect(screen.getByText('node test.js')).toBeTruthy()
+    expect(screen.getByText('Exit 2')).toBeTruthy()
+    expect(screen.getByText('Missing runner')).toBeTruthy()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })) })
+    expect(retryPhase).toHaveBeenCalledWith(receipt)
+    expect(screen.getByText('Assigned files')).toBeTruthy()
+    expect(screen.getByText('Observed changes')).toBeTruthy()
+    expect(screen.getByText('Worker report Test unavailable')).toBeTruthy()
+    Object.assign(codingPhases, { recovery: 'requested' })
+    view.rerender(<PhaseEvidence {...props} />)
+    expect(screen.getByText('Retry requested')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
+
   it('opens a subagent in the right Sidebar at the Session whose catalog lists it, then closes the overlay', () => {
     const { openChildAside, dismissOverlay } = mount('nested')
     fireEvent.click(screen.getByRole('button', { name: 'Open nested in sidebar' }))

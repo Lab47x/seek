@@ -48,7 +48,7 @@ async function bench() {
     void scoped.cancel()
   }
   const dispose = installStopShortcut(shortcuts, runtime.sessions,
-    binding => conversation.binding(binding).openTurn, runtime.ctx.uiSession, stop)
+    binding => conversation.binding(binding).openTurn, runtime.ctx.uiSession, stop, createSnapshotStore(new Map()))
   disposers.push(dispose)
   const root = document.createElement('div')
   root.dataset.conversationSession = 's1'
@@ -79,6 +79,7 @@ describe('fixed stop routing', () => {
     b.press()
     await Promise.resolve()
     expect(b.cancel).toHaveBeenCalledOnce()
+    expect(b.cancel).toHaveBeenCalledWith('task')
   })
 
   it.each(['repeat', 'composing', 'defaultPrevented', 'control', 'alt', 'shift', 'meta'] as const)(
@@ -192,6 +193,22 @@ describe('fixed stop routing', () => {
       data: { turn: 1, step: 1 } } })
     b.press()
     expect(b.cancel).toHaveBeenCalledOnce()
+  })
+
+  it('targets the active worker under an idle lead and resets when that worker changes', async () => {
+    const { runtime, press, cancel } = await bench()
+    await runtime.sessions.updateSessionSnapshot('s1', (session) => { session.running = false })
+    const parentId = 's1' as SessionId
+    await runtime.sessions.add({ id: 'ordinary', summary: { parentId, running: true } })
+    expect(press()).not.toHaveBeenCalled()
+    const worker = await runtime.sessions.add({ id: 'worker', summary: { parentId, origin: 'subagent', running: true } })
+    expect(press()).toHaveBeenCalledOnce()
+    await runtime.sessions.updateSummary(worker, { running: false })
+    await runtime.sessions.add({ id: 'nested', summary: { parentId: worker, origin: 'subagent', running: true } })
+    press()
+    expect(cancel).not.toHaveBeenCalled()
+    press()
+    expect(cancel).toHaveBeenCalledWith('task')
   })
 
   it('uses the existing stop path for continuable children and excludes one-shot children', async () => {

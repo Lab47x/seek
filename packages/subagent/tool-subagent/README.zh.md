@@ -48,10 +48,13 @@ kind: "package-reference"
 | `toolName` | `subagent` | 面向模型的工具名称；每个已加载实例必须不同 |
 | `modelSelection` | `false` | 公开可选子级路由字段；要求提供方支持 `agentOptions` |
 | `modelDiscovery` | `false` | 注册 `list_subagent_models`；每个工具作用域仅在一个实例上启用 |
+| `codingPhases` | `false` | 在一个创建全新本地子智能体的提供方上为原生调用注册 `coding_phase` |
 | `agentOptions` | — | 配置的子级 `provider`、`model`、适配器所有的 `reasoningEffort` 与正整数 `maxTokens` 默认值；要求提供方支持 `agentOptions`，并会覆盖提供方持有的路由默认值 |
 | `agentPreset` | — | 独立子级 preset 的默认 id；要求进程内 spawn |
 | `allowedAgentPresets` | — | 非空 preset-id 白名单，作为模型可选的 `agent_preset` 枚举；与 `agentPreset` 同时配置时必须包含后者 |
 | `maxDepth` | Host 设置（`1`） | 绝对委派深度上限（`0` 禁止委派）；`'provider-managed'` 不向进程外提供方发送上限 |
+
+小修复可直接检查。复杂修复可调用 `coding_phase`，将 `phase` 设为 `reproduce`，同时提供目标 `objective`、相对仓库根目录的精确路径 `paths` 和确定性的 Bash 检查命令 `check`。使用有提交、无子模块的本地 Git 仓库根目录、工作区检查点和受支持的[检查策略](../subagent/README.zh.md)。各子智能体继承配置的委派限制、预设和模型选项。后续调用按回执的 `next` 仅传阶段名称。复现要求唯一一次前台检查的退出码为 1。编辑阶段的每项文件变更都须能追溯到该子智能体的成功写入。验证要求在编辑后的树上执行一次检查且退出码为 0。断言失败时重新编辑。若写入结果不确定，或检出目录、指令或权限发生变动，须核对工作树并重新复现。主智能体复核合并后的差异和测试覆盖情况后再验收。
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-tool-subagent)是每个受支持字段及其 JSDoc 的穷尽式真源。
 

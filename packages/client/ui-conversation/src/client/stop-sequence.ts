@@ -4,7 +4,8 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 /** Freshly resolved cancellation target; occurrence and region preserve focus ownership. */
 export interface StopTarget {
   readonly sessionId: SessionId
-  readonly turn: number
+  /** Lead turn number, or the active worker identity while the lead is idle. */
+  readonly turn: number | SessionId
   /** Materialized Session binding identity; replacement invalidates an earlier press. */
   readonly generation: object
   readonly region: Element

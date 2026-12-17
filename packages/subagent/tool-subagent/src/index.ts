@@ -11,7 +11,7 @@ import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import type { AgentOptions } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import {
@@ -29,6 +29,7 @@ import {
   requestedAgentOptions,
 } from './model-selection.ts'
 import type { AllowedModelRoute, DelegationModelRequest } from './model-selection.ts'
+import { registerCodingPhase } from './coding-phase.ts'
 import { registerListSubagentModels } from './list-models.ts'
 import { SubagentPresetSelection, type PresetSelectionConfig, type PresetSelectionRequest } from './preset-selection.ts'
 // Retains the released Session event declaration in emitted declarations.
@@ -66,6 +67,8 @@ export interface Config extends PresetSelectionConfig {
    * enable model selection. Discovery is removed when this instance unloads.
    */
   modelDiscovery?: boolean
+  /** Enable sequential coding phases on this fresh worker provider in a native tool scope. */
+  codingPhases?: boolean
   /**
    * Agent options applied to every child; omitted fields use child-loop defaults.
    */
@@ -88,6 +91,7 @@ export const Config: z<Config> = z.object({
   toolName: z.string().default('subagent'),
   modelSelection: z.boolean().default(false),
   modelDiscovery: z.boolean().default(false),
+  codingPhases: z.boolean().default(false),
   // Prevent Schemastery from materializing omitted agentOptions as `{}`.
   agentOptions: z.object({
     provider: z.string(),
@@ -207,13 +211,65 @@ export function apply(ctx: Context, config: Config): void {
       : undefined
   )
 
+  function resolveDelegation(parent: Agent, subagentProvider: SubagentProvider, args: PresetSelectionRequest & DelegationModelRequest) {
+    const providerRouteDefaults = subagentProvider.agentRouteDefaults
+    const agentPreset = presets.resolve(args)
+    const modelRequest = delegationModelRequest(args)
+    const settingsRoute = hasDelegationModelRequest(modelRequest) ? undefined : settingsDefaultRoute(subagentProvider)
+    const routes = modelSelectionEnabled && hasDelegationModelRequest(modelRequest)
+      ? ctx.get('subagentModelSelection')?.allowedRoutes()
+      : undefined
+    const modelSelectionPolicy = routes === undefined ? undefined : { routes }
+    const parentOptions = parentAgentOptionsForDelegation(parent)
+    const requiresRoutePreflight = hasDelegationModelRequest(modelRequest)
+      || hasConfiguredLlmSelection(config.agentOptions)
+      || settingsRoute !== undefined
+    // Like an explicit route, the settings route clears configured and inherited effort so the model's default applies.
+    const configuredChildAgentOptions = settingsRoute !== undefined
+      ? { ...config.agentOptions, ...settingsRoute, reasoningEffort: undefined }
+      : requiresRoutePreflight && providerRouteDefaults !== undefined
+        ? { ...providerRouteDefaults, ...config.agentOptions }
+        : config.agentOptions
+    const requestedChildAgentOptions = requestedAgentOptions(
+      configuredChildAgentOptions,
+      modelRequest,
+      modelSelectionEnabled,
+      modelSelectionPolicy,
+      parentOptions,
+    )
+    const inheritParentReasoningEffort = providerRouteDefaults === undefined && !hasDelegationModelRequest(modelRequest)
+      && settingsRoute === undefined
+    return { agentPreset, requestedChildAgentOptions, parentOptions, requiresRoutePreflight, inheritParentReasoningEffort }
+  }
+
+  if (config.codingPhases === true) {
+    ctx.inject(['workspaceChanges'], (scope) => {
+      const install = (backend: SubagentProvider) => {
+        if (backend.name !== config.provider || !backend.continuable || backend.inheritsParentContext
+          || !backend.capabilities.outputSchema || !scope.subagents.supportsCodingPhases) return
+        return registerCodingPhase(scope, config.provider, (parent) => {
+          const { agentPreset, requestedChildAgentOptions } = resolveDelegation(parent, backend, {})
+          const maxDepth = scope.subagents.resolveMaxDepth(config.maxDepth)
+          return {
+            ...maxDepth === undefined ? {} : { maxDepth },
+            ...agentPreset === undefined ? {} : { agentPreset },
+            ...requestedChildAgentOptions === undefined ? {} : { agentOptions: requestedChildAgentOptions },
+          }
+        })
+      }
+      const current = scope.subagents.getProvider(config.provider)
+      let dispose = current === undefined ? undefined : install(current)
+      scope.on('subagent/provider-added', (provider) => { if (provider.name === config.provider) dispose = install(provider) })
+      scope.on('subagent/provider-removed', (name) => { if (name === config.provider) dispose?.() })
+    })
+  }
+
   // Load order and HMR replacement can change provider availability while
   // this fiber remains active.
   let mounted: { subagentProvider: SubagentProvider; definition: ToolDefinition; disposeTool: () => void } | undefined
   const mount = (subagentProvider: SubagentProvider): void => {
     assertSubagentProviderConfiguration(subagentProvider)
     const wording = providerWording(subagentProvider.inheritsParentContext)
-    const providerRouteDefaults = subagentProvider.agentRouteDefaults
     const providerSource = config.modelDiscovery === true ? ' Use a provider id listed by `list_subagent_models`.' : ''
     const definition = defineTool({
       name: toolName,
@@ -292,37 +348,13 @@ export function apply(ctx: Context, config: Config): void {
           throw new ToolContextUnavailableError('subagent tool requires a calling agent (exec.agent was undefined)')
         }
 
-        const agentPreset = presets.resolve(args as PresetSelectionRequest)
-        const modelRequest = delegationModelRequest(args as DelegationModelRequest)
-        const settingsRoute = hasDelegationModelRequest(modelRequest) ? undefined : settingsDefaultRoute(subagentProvider)
-        const routes = modelSelectionEnabled && hasDelegationModelRequest(modelRequest)
-          ? ctx.get('subagentModelSelection')?.allowedRoutes()
-          : undefined
-        const modelSelectionPolicy = routes === undefined ? undefined : { routes }
-        const parentOptions = parentAgentOptionsForDelegation(parent)
-        const requiresRoutePreflight = hasDelegationModelRequest(modelRequest)
-          || hasConfiguredLlmSelection(config.agentOptions)
-          || settingsRoute !== undefined
-        // Like an explicit route, the settings route clears configured and inherited effort so the model's default applies.
-        const configuredChildAgentOptions = settingsRoute !== undefined
-          ? { ...config.agentOptions, ...settingsRoute, reasoningEffort: undefined }
-          : requiresRoutePreflight && providerRouteDefaults !== undefined
-            ? { ...providerRouteDefaults, ...config.agentOptions }
-            : config.agentOptions
-        const requestedChildAgentOptions = requestedAgentOptions(
-          configuredChildAgentOptions,
-          modelRequest,
-          modelSelectionEnabled,
-          modelSelectionPolicy,
-          parentOptions,
-        )
+        const { agentPreset, requestedChildAgentOptions, parentOptions, requiresRoutePreflight, inheritParentReasoningEffort } =
+          resolveDelegation(parent, subagentProvider, args as PresetSelectionRequest & DelegationModelRequest)
         if (subagentProvider.continuable !== true && requiresRoutePreflight) {
           const llm = ctx.get('llm')
           if (llm === undefined) {
             throw new ToolContextUnavailableError('cannot resolve the selected child LLM route because the `llm` service is unavailable')
           }
-          const inheritParentReasoningEffort = providerRouteDefaults === undefined && !hasDelegationModelRequest(modelRequest)
-            && settingsRoute === undefined
           await preflightChildLlmRoute(
             llm,
             parentOptions,

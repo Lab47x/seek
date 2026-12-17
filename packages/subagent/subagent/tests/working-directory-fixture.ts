@@ -11,6 +11,8 @@ export class FixtureWorkingDirectory extends Service {
     super(ctx, 'workingDirectory')
   }
 
+  host(): undefined { return undefined }
+
   get(session: Session): string {
     return this.directories.get(session) ?? session?.header.cwd ?? process.cwd()
   }

@@ -105,6 +105,7 @@
                 config:
                   provider: spawn
                   toolName: subagent
+                  codingPhases: true
                   modelSelection: true
                   modelDiscovery: true
               - id: tool-subagent-fork

@@ -263,6 +263,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'schedule/run': 'owner-only', // owner schedules
   'schedule/view': 'owner-only', // owner schedules
   'subagents/interruptByUser': 'owner-only', // owner subagents
+  'subagents/retryPhase': 'owner-only',
   'subagents/prompt': 'owner-only', // owner subagents
   'subagents/selectModelByUser': 'owner-only', // owner selects a subagent model
 

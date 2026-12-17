@@ -415,3 +415,35 @@
   align-self: safe start;
   justify-self: safe start;
 }
+
+.phase {
+  margin-inline-start: 8px;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.evidence {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 12px 10px;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.evidence code {
+  color: var(--dsw-alias-label-primary);
+  white-space: pre-wrap;
+}
+
+.blocker {
+  color: var(--dsw-alias-state-error-primary);
+}

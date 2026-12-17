@@ -83,6 +83,7 @@ export function attachStructuredRuntime(
 
   childCtx.tools.register({
     ...schemaEntry,
+    planSafe: true,
     host: 'independent',
     output: {
       schema: {

@@ -161,8 +161,11 @@ export async function contextFixture(test: TestContext) {
     const patch = join(cwd, 'observer.patch.yml')
     await writeFile(patch, JSON.stringify([
       { id: 'session-title-llm', disabled: true },
-      // Compare only tools available on both platforms.
-      ...side === 'desktop' ? [{ id: 'ui-cua', config: { enabled: false } }] : [],
+      // Compare delegation guidance at the same worker limit. The static comparison checks the shipped defaults.
+      // The SDK lacks the native Computer Use providers that Desktop enables on macOS and Windows.
+      side === 'sdk'
+        ? { id: 'subagent', config: { maxActiveSubagents: 4 } }
+        : { id: 'ui-cua', config: { enabled: false } },
       { insert: [{ id: 'tool-parity-observer', name: observer,
         config: { output, cwd, directories: { '<cwd>': cwd, '<root>': root },
           ...(side === 'desktop' ? { preset: options.preset ?? 'standard', clientTimeZone: TIME_ZONE } : {}) } }] },

@@ -206,6 +206,7 @@ describe('subagent prompt Remote', () => {
       CHILD,
       [{ type: 'text', text: 'continue' }],
       { source: { kind: 'user', rpcId: REQUEST_ID, clientTimeZone: 'Asia/Shanghai' }, signal, delivery: 'queue' },
+      0,
     )
   })
 

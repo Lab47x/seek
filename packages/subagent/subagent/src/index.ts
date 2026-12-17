@@ -76,6 +76,10 @@ import { listDescendants as listSubagentDescendants, resolveAgentPath } from './
 import type { SubagentDescendantListEntry } from './list-children.ts'
 import { subagentIdentityProjectionDefinition, subagentTimingProjectionDefinition } from './projection.ts'
 import { subagentCatalogProjectionDefinition } from './catalog.ts'
+import { codingPhaseProjectionDefinition } from './phase-projection.ts'
+import type { PhaseLimits } from './phase-worker.ts'
+import { CodingPhases, type CodingPhaseRequest } from './phases.ts'
+import type { CodingPhaseEvidence } from './projection-types.ts'
 import { ROOT_AGENT_NAME } from './names.ts'
 
 export type {} from './catalog.ts'
@@ -129,7 +133,7 @@ export type { AgentMessageSource, SubagentSettledMessageSource } from './continu
 export type * from './control-types.ts'
 export type { SubagentDescendantListEntry } from './list-children.ts'
 export type { SubagentRunEndInfo, SubagentRunInfo } from './types.ts'
-export type { SubagentCatalogEntry, SubagentIdentityProjection, SubagentTimingProjection } from './projection-types.ts'
+export type { CodingPhase, CodingPhaseEvidence, SubagentCatalogEntry, SubagentIdentityProjection, SubagentTimingProjection } from './projection-types.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -186,22 +190,32 @@ interface BrowserPromptSource {
 }
 
 /** Host configuration for continuable subagent capacity. */
-export interface Config {
+export interface Config extends PhaseLimits {
   /** Maximum live children sharing uninterrupted continuable parent links; defaults to 8. */
   maxActiveSubagents: Volatile<number>
   /** Default delegation depth for tools without an explicit limit; defaults to 1. */
   maxDepth: Volatile<number>
+  /** Restrict every worker to the local runtime and enforce maxDepth across all routes. */
+  strictTask: boolean
 }
 
 /** Named provider registry with managed activations, durable discovery, and local child messaging. */
 export class SubagentRuntime extends TypertRemoteService {
   static Config = z.object({
+    strictTask: z.boolean().default(false),
+    phaseBytes: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(16384),
+    phaseTokens: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(8192),
+    phaseItems: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(32),
+    phaseCalls: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(12),
+    phaseTools: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(24),
+    phaseCheckPolicy: z.union(['read-only', 'trusted-local']).default('read-only'),
     maxDepth: z.number().step(1).min(0).max(Number.MAX_SAFE_INTEGER).default(1).volatile(),
     maxActiveSubagents: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(8).volatile(),
   })
   static inject = ['workingDirectory', 'sessionProjections']
   private providers = new Map<string, SubagentProvider>()
   private manager: SubagentManager | undefined
+  private phases!: CodingPhases
   /**
    * The contained lifecycle-edge publisher. Built here because scoped dispatch
    * keys its carrier by this exact service instance, whose own context filter
@@ -216,6 +230,8 @@ export class SubagentRuntime extends TypertRemoteService {
 
   protected async [Service.init](): Promise<void> {
     const ctx = this.ctx
+    const phases = await ctx.sessionProjections.register(codingPhaseProjectionDefinition)
+    this.phases = new CodingPhases(ctx, root => phases.stateOf(root.session), this.config)
     const catalogProjection = await ctx.sessionProjections.register(subagentCatalogProjectionDefinition)
     await ctx.sessionProjections.register(subagentTimingProjectionDefinition)
     const identityProjection = await ctx.sessionProjections.register(subagentIdentityProjectionDefinition)
@@ -225,6 +241,7 @@ export class SubagentRuntime extends TypertRemoteService {
         identityOf: session => identityProjection.stateOf(session).identity,
         catalogOf: session => subagentCatalogProjectionDefinition.wire.view(catalogProjection.stateOf(session)),
         emitLifecycle: this.emitLifecycle,
+        taskDepthLimit: () => this.config.strictTask ? this.config.maxDepth.get() : undefined,
       }, () => this.maxActiveSubagents)
       this.manager = manager
       childCtx.effect(() => () => {
@@ -306,6 +323,46 @@ export class SubagentRuntime extends TypertRemoteService {
    */
   rootOf(caller: Agent): Agent {
     return this.requireManager().rootOf(caller)
+  }
+
+  /**
+   * Cancel the current task, including starting and resident children. Pending root
+   * input survives for a later wake. Do not await from a driver being cancelled.
+   * @param root - exact live ordinary Agent.
+   * @returns completion after root quiescence and child resource release.
+   */
+  stopTask(root: Agent): Promise<void> {
+    return this.requireManager().stopTask(root)
+  }
+
+  /** Whether the Host can capture edits and enforce the configured check policy. */
+  get supportsCodingPhases(): boolean {
+    return this.phases.supported()
+  }
+
+  /**
+   * Queue a bounded retry against one failed worker and its original task.
+   * @param request - owner Session and expected latest attempt.
+   * @param signal - cancellation before inbox acceptance.
+   * @returns whether this attempt is already requested or was just admitted.
+   */
+  @Remote({ name: 'retryPhase', resources: { session: request => request.sessionId } })
+  retryPhase(request: { sessionId: SessionId; childId: SessionId }, signal: AbortSignal): Promise<{ accepted: boolean }> {
+    validateControlRequest('subagent.retryPhase', request)
+    signal.throwIfAborted()
+    const parent = this.ctx.get('agents')?.get(request.sessionId)
+    if (parent === undefined || this.rootOf(parent) !== parent) return Promise.resolve({ accepted: false })
+    this.requireManager().assertAdmitting(parent)
+    return Promise.resolve({ accepted: this.phases.retry(parent, request.childId) })
+  }
+
+  /**
+   * Run one phase and collect the host-observed check and Git evidence for its tool receipt.
+   * @param request - lead request with the original brief on Reproduce.
+   * @returns the worker receipt, including the next admissible step.
+   */
+  runCodingPhase(request: CodingPhaseRequest): Promise<CodingPhaseEvidence> {
+    return this.phases.run(request)
   }
 
   /**
@@ -507,6 +564,8 @@ export class SubagentRuntime extends TypertRemoteService {
       ...(principal === undefined ? {} : { principal }),
     }
     try {
+      const manager = this.requireManager()
+      const epoch = manager.admissionEpoch
       // Admission precedes delivery: image parts become durable references
       // here, so the child inbox only ever accepts Host-persisted attachments.
       let content: ContentBlock[]
@@ -518,10 +577,11 @@ export class SubagentRuntime extends TypertRemoteService {
         content = await attachments.admitPromptContent(request.content)
       }
       return {
-        messageId: await this.requireManager().deliverPrompt(
+        messageId: await manager.deliverPrompt(
           childSessionId,
           content,
           { source, signal, delivery },
+          epoch,
         ),
       }
     } catch (error: unknown) {

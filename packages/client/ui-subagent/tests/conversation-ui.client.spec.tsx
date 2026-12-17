@@ -880,11 +880,14 @@ describe('CatalogTree', () => {
         cacheWriteTokens: 400,
       },
       finished: {
-        uncachedInputTokens: 123,
+        uncachedInputTokens: 0,
+        unclassifiedTokens: 123,
+        inherited: { tokens: 99, partial: false },
         outputTokens: 0,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
       },
+      days: { uncachedInputTokens: 10, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, partial: true },
       interrupted: {
         uncachedInputTokens: 123_000_000,
         outputTokens: 0,
@@ -938,7 +941,7 @@ describe('CatalogTree', () => {
     for (const row of [runningRow, finishedRow, interruptedRow]) {
       expect(row.querySelector('[data-state]')?.parentElement?.className).toContain('rowActivitySlot')
     }
-    expect(screen.getByRole('treeitem', { name: /days.*12天05小时06分07秒/ })).toBeTruthy()
+    expect(screen.getByRole('treeitem', { name: /days.*12天05小时06分07秒/ }).textContent).not.toContain('11 tok')
     // The exact duration reaches the row's accessible name; the compact cell carries no native title.
     expect(screen.getByText('12天5小时').hasAttribute('title')).toBe(false)
     expect(screen.getByText('1天')).toBeTruthy()

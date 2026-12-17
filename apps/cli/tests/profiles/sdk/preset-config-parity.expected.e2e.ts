@@ -68,9 +68,11 @@ it('limits the Desktop-only task configuration to the interactive defaults', asy
   expect(desktop.get('token-meter')).toHaveProperty('config', {
     taskBudget: { maxCalls: 96, maxTools: 256, reserveCalls: 2 },
   })
+  expect(desktop.get('subagent')).toHaveProperty('config', { strictTask: true, maxActiveSubagents: 4, maxDepth: 1 })
   for (const profile of ['sdk', 'sdk-preset']) {
     const sdk = leaves(await dump(profile))
     expect(sdk.get('token-meter')).toHaveProperty('config', undefined)
+    expect(sdk.get('subagent')).toHaveProperty('config', undefined)
   }
 })
 

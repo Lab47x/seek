@@ -83,6 +83,7 @@ interface BenchOptions {
   }
   draft?: string
   running?: boolean
+  workerRunning?: boolean
   retryableFailure?: SessionSeq
   subagent?: Exclude<SessionSnapshot['subagent'], null>
   disabled?: boolean
@@ -197,7 +198,10 @@ function bench(over?: BenchOptions) {
     useSessionRetainInfo: () => undefined,
     useResource,
     useSessions: bindSnapshotSelector(createSnapshotStore<SessionListState>({
-      ids: [], byId: {}, phase: 'ready',
+      ids: [], byId: over?.workerRunning === true ? {
+        ['worker' as SessionId]: { id: 'worker' as SessionId, parentId: SID, displayTitle: 'child', origin: 'subagent',
+          running: true, blank: false, updatedAt: 1, retainedBy: {} },
+      } : {}, phase: 'ready',
       projectionsBySession: {},
     })),
     useWorkspaces: bindSnapshotSelector(createSnapshotStore({
@@ -268,7 +272,7 @@ function bench(over?: BenchOptions) {
     : over?.fileUploads?.[attachment.id] !== undefined && over.fileUploads[attachment.id]?.status !== 'ready')
   const plainMessageDraft = sendableDraft && !uploadsPending && !(over?.draft?.trimStart().startsWith('/') ?? false)
   const primaryLabel = primaryStops
-    ? '停止生成'
+    ? (over?.subagent === undefined ? '停止任务' : '停止生成')
     : over?.retryableFailure !== undefined && !sendableDraft && over.running !== true && over.subagent === undefined && !composerLocked
       && !(over.nextStep ?? []).some(message => message.source.kind === 'user')
       ? '继续生成'
@@ -276,7 +280,7 @@ function bench(over?: BenchOptions) {
         ? (over.busyEnter === 'steer' ? '插话发送' : '排队发送')
         : '发送消息'
   const button = view.container.querySelector<HTMLButtonElement>(`button[aria-label="${primaryLabel}"]`)!
-  const interruptButton = view.container.querySelector<HTMLButtonElement>('button[aria-label="停止生成"]')
+  const interruptButton = view.container.querySelector<HTMLButtonElement>('button[aria-label="停止生成"], button[aria-label="停止任务"]')
   return {
     view, textarea, button, interruptButton, props, sink, shell, wiring: shell, session, stop, removeAttachment, slotCalls,
     menuLauncher, busyEnter, stopShortcut, retry,
@@ -1158,6 +1162,16 @@ describe('Enter semantics', () => {
 })
 
 describe('running and lock semantics', () => {
+  it.each([true, false])('keeps an actionable draft intact when stopping the task with a live worker, running=%s', (running) => {
+    const b = bench({ workerRunning: true, running, draft: 'pending text' })
+    fireEvent.click(b.view.getByRole('button', { name: '停止任务' }))
+    expect(b.stop).toHaveBeenCalledOnce()
+    expect(b.shell.snapshot.draft).toBe('pending text')
+    expect(b.sink).not.toHaveBeenCalled()
+    expect(b.button.getAttribute('aria-label')).toBe(running ? '排队发送' : '发送消息')
+  })
+
+
   it.each([
     { messages: zh, label: '停止生成', trigger: 'hover' },
     { messages: en, label: 'Stop generating', trigger: 'focus' },
@@ -1200,7 +1214,7 @@ describe('running and lock semantics', () => {
         fireEvent.pointerLeave(control)
         act(() => { vi.advanceTimersByTime(500) })
       }
-      expect(shown).toEqual(expect.arrayContaining(['添加文件或调用指令', '停止生成']))
+      expect(shown).toEqual(expect.arrayContaining(['添加文件或调用指令', '停止任务']))
     } finally {
       vi.useRealTimers()
     }
@@ -1212,7 +1226,7 @@ describe('running and lock semantics', () => {
       const { button, view, session } = bench({ running: true })
       fireEvent.pointerEnter(button)
       act(() => { vi.advanceTimersByTime(500) })
-      expect(view.getByRole('tooltip').getAttribute('aria-label')).toBe('停止生成 Esc Esc')
+      expect(view.getByRole('tooltip').getAttribute('aria-label')).toBe('停止任务 Esc Esc')
 
       // Disabling a hovered native button need not deliver mouseleave.
       act(() => { session.set(snapshotOf({ running: false })) })
@@ -1227,19 +1241,19 @@ describe('running and lock semantics', () => {
   it('running switches the primary between Stop and Queue Send with the draft', async () => {
     const { textarea, button, stop, sink, shell } = bench({ running: true })
     expect(textarea.getAttribute('aria-disabled')).not.toBe('true')
-    expect(button.getAttribute('aria-label')).toBe('停止生成')
+    expect(button.getAttribute('aria-label')).toBe('停止任务')
     fireEvent.click(button)
     expect(stop).toHaveBeenCalledTimes(1)
 
     writeDraft(shell, '排队消息')
     expect(button.getAttribute('aria-label')).toBe('排队发送')
     writeDraft(shell, '   ')
-    expect(button.getAttribute('aria-label')).toBe('停止生成')
+    expect(button.getAttribute('aria-label')).toBe('停止任务')
     writeDraft(shell, '排队消息2')
     expect(button.getAttribute('aria-label')).toBe('排队发送')
     fireEvent.click(button)
     expect(sink).toHaveBeenCalledWith('排队消息2', [], 'queue', expect.any(AbortSignal), expect.any(Function))
-    await vi.waitFor(() => { expect(button.getAttribute('aria-label')).toBe('停止生成') })
+    await vi.waitFor(() => { expect(button.getAttribute('aria-label')).toBe('停止任务') })
     expect(stop).toHaveBeenCalledTimes(1)
   })
 
@@ -1250,13 +1264,13 @@ describe('running and lock semantics', () => {
     fireEvent.keyDown(textarea, { key: 'Enter' })
     const sending = view.getByRole('button', { name: '正在发送消息' }) as HTMLButtonElement
     expect(sending.disabled).toBe(true)
-    fireEvent.click(view.getByRole('button', { name: '停止生成' }))
+    fireEvent.click(view.getByRole('button', { name: '停止任务' }))
     expect(stop).toHaveBeenCalledTimes(1)
 
     await act(async () => { settle({ kind: 'success' }) })
 
     expect(view.queryByRole('button', { name: '正在发送消息' })).toBeNull()
-    expect(view.getAllByRole('button', { name: '停止生成' })).toHaveLength(1)
+    expect(view.getAllByRole('button', { name: '停止任务' })).toHaveLength(1)
   })
 
   it('running continuable subagent keeps Stop beside the sending control until the Host accepts', async () => {
@@ -1406,7 +1420,7 @@ describe('running and lock semantics', () => {
     expect(button.getAttribute('aria-label')).toBe('排队发送')
     fireEvent.click(button)
     expect(sink).toHaveBeenCalledWith('', ['draft-1'], 'queue', expect.any(AbortSignal), expect.any(Function))
-    await vi.waitFor(() => { expect(button.getAttribute('aria-label')).toBe('停止生成') })
+    await vi.waitFor(() => { expect(button.getAttribute('aria-label')).toBe('停止任务') })
   })
 
   it('running blocked composer keeps Stop with a retained draft', () => {
@@ -1418,7 +1432,7 @@ describe('running and lock semantics', () => {
     })
     expect(textarea.getAttribute('aria-disabled')).toBe('true')
     expect(textarea.getAttribute('data-placeholder')).toBe('请选择可用模型')
-    expect(button.getAttribute('aria-label')).toBe('停止生成')
+    expect(button.getAttribute('aria-label')).toBe('停止任务')
     expect(button.disabled).toBe(false)
     fireEvent.click(button)
     expect(stop).toHaveBeenCalledTimes(1)
@@ -1440,14 +1454,14 @@ describe('running and lock semantics', () => {
       blocked: { reason: '只读查看：本页由 owner 分享，无法发送消息' },
       placeholder: '只读查看：本页由 owner 分享，无法发送消息',
     })
-    expect(view.container.querySelector('button[aria-label="停止生成"]')).toBeNull()
+    expect(view.container.querySelector('button[aria-label="停止任务"]')).toBeNull()
     expect(view.container.querySelector('button[aria-label="发送消息"]')).toBeNull()
     expect(stop).not.toHaveBeenCalled()
   })
 
   it('a running composer whose access excludes only prompting keeps Stop but offers no busy Send', () => {
     const empty = bench({ running: true, deniedEndpoints: ['session/prompt'] })
-    expect(empty.view.getByLabelText('停止生成')).toBeTruthy()
+    expect(empty.view.getByLabelText('停止任务')).toBeTruthy()
     cleanup()
     // A draft would make the primary action the busy Send, which the snapshot excludes.
     const drafted = bench({ running: true, deniedEndpoints: ['session/prompt'], draft: '排到下一轮' })
@@ -1493,7 +1507,7 @@ describe('running and lock semantics', () => {
 
     writeDraft(shell, '后续消息')
     expect(button.getAttribute('aria-label')).toBe('排队发送')
-    expect(view.queryByRole('button', { name: '停止生成' })).toBeNull()
+    expect(view.queryByRole('button', { name: '停止生成' })).toBeTruthy()
     fireEvent.click(button)
     expect(sink).toHaveBeenCalledWith('后续消息', [], 'queue', expect.any(AbortSignal), expect.any(Function))
     await vi.waitFor(() => { expect(button.getAttribute('aria-label')).toBe('停止生成') })
@@ -1579,7 +1593,7 @@ describe('running and lock semantics', () => {
     expect(drafted.textarea.getAttribute('aria-disabled')).not.toBe('true')
     expect(drafted.button.getAttribute('aria-label')).toBe('排队发送')
     expect(drafted.button.disabled).toBe(false)
-    expect(drafted.view.queryByRole('button', { name: '停止生成' })).toBeNull()
+    expect(drafted.view.queryByRole('button', { name: '停止生成' })).toBeTruthy()
     fireEvent.click(drafted.button)
     expect(drafted.sink).toHaveBeenCalledWith('continue', [], 'queue', expect.any(AbortSignal), expect.any(Function))
 
@@ -2237,16 +2251,16 @@ describe('command launcher chrome and control seats', () => {
   it('follows the access answers over a running Session, and restores the actions when they return', () => {
     const { view, props } = bench({ running: true })
     // While the page may stop the running Session, the primary action is its Stop.
-    expect(view.getByLabelText('停止生成')).toBeTruthy()
+    expect(view.getByLabelText('停止任务')).toBeTruthy()
 
     // The access snapshot now excludes the Session's writes: the bar offers neither Stop nor Send.
     view.rerender(<InputBar {...props} useAccess={() => false} />)
-    expect(view.queryByLabelText('停止生成')).toBeNull()
+    expect(view.queryByLabelText('停止任务')).toBeNull()
     expect(view.queryByLabelText('发送消息')).toBeNull()
 
     // The answers return: the bar offers the action the page holds again.
     view.rerender(<InputBar {...props} />)
-    expect(view.getByLabelText('停止生成')).toBeTruthy()
+    expect(view.getByLabelText('停止任务')).toBeTruthy()
   })
 
   it('opening the command menu from the button puts the keyboard in the editor first', () => {
