@@ -200,6 +200,11 @@ export const taskProjection = {
       next.reviewed = state.reviewed
       next.totals.previousUnsettled = state.totals.previousUnsettled + state.totals.unknown + state.totals.unsettled
       next.queuedUsers = queuedUsers
+      // The rebuild window belongs to a Session cut, even when a human
+      // starts a new task immediately after a manual compaction.
+      next.afterCutRemaining = state.afterCutRemaining
+      next.totals.afterCutCalls = state.totals.afterCutCalls
+      next.totals.afterCut = state.totals.afterCut
       next.totals.lastReduction = state.totals.lastReduction
       return next
     }

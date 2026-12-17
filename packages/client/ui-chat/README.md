@@ -34,6 +34,8 @@ File-mention providers receive the viewed Session ID with the closing-turn owner
 <a id="reference-previews"></a>
 ## Reference previews
 
+Task usage marks incomplete values as unknown or lower bounds. Configured USD estimates include the rate version or a mixed-rate label. Worker usage excludes inherited messages. The status panel shows unresolved earlier attempts and the number of lead calls measured since the latest cut.
+
 Image drag actions arrive through the image entry’s inject face from [ui-file-drag](../ui-file-drag/README.md).
 
 Sent generic-file attachments retain the draft's [file-card radius](../../../docs/ui-radius.md#radius-scale).
@@ -92,9 +94,9 @@ A forked Session, such as a fork subagent or a branched conversation, shows a di
 
 A completed Turn shows an expandable usage row only when the loaded window includes `turn/start` and every started model attempt reports safe, exact usage. The row omits unavailable optional buckets. Incomplete or contradictory accounting hides the complete disclosure instead of presenting a partial total.
 
-Settings → General → Chat experience → Performance & usage appears after Show coding view, and stores `ui-chat.performanceUsage` as `detailed` (default) or `compact`. Compact shows only available output speed and cache-hit percentage beneath the composer, without interactive statistic dialogs or per-Turn usage. Detailed exposes session statistics and per-Turn token usage. Neither mode shows elapsed time in the completed-turn footer. The preference changes presentation only; accounting and Session events remain intact.
+Settings → General → Chat experience → Performance & usage stores `ui-chat.performanceUsage` as `detailed` (default) or `compact`. Compact keeps the short reading and opens usage in one click. Detailed adds session statistics and per-turn token usage. The preference changes presentation only.
 
-The composer reads activity from [`sessionStats`](../../session/session-stats/README.md) and usage from `tokenUsage`. Each control stays hidden until its projection supplies a reading. Both modes wait for the first `step/end` before showing activity, even if the model has already reported output tokens. Loading older messages or compacting history leaves whole-Session totals unchanged.
+The composer reads activity from [`sessionStats`](../../session/session-stats/README.md) after the first `step/end`. The Usage button shows `taskUsage` when a metered task has activity and falls back to `tokenUsage` for older sessions. Partial means at least one charge is missing or still pending. Unknown prices and cache counts stay visible even when the known total is zero.
 
 The composer statistics are two `conversation.composer.dock` list entries: `activity` (order 0, turn and step counts and output speed, with LLM time, tool time, and TTFT) and `usage` (order 1, token total and cache hit). The controls follow the shared [statistics-control radius](../../../docs/ui-radius.md#radius-scale). Another plugin replaces one control by registering the same id and the same `order`; the dock orders rows by `order`, while a lower `priority` picks the replacement: a dynamic plugin receives one automatically, and a statically composed plugin passes it explicitly. A new id adds a control. Each control carries its id in `data-composer-stat`. An open statistics dialog closes on Escape or on a pointerdown or click outside it, so activating another control by pointer or keyboard swaps dialogs instead of stacking them. When an ellipsis cuts off a reading, a tooltip shows the full reading. A dialog control shows it on hover or keyboard focus, but not while its dialog is open; a reading without a dialog shows it on hover, click, or tap. The session statistics dialog heads its rows with the turn and step counts. Statistics dialogs use CSS anchors and layout-viewport size limits; browser zoom and panning move them with the page, so they may extend beyond the visual viewport. Taller dialog content scrolls internally.
 

@@ -27,6 +27,19 @@ describe('whole-session totals', () => {
     expect(totalsFromProjections(STATS, undefined)).toBeNull()
   })
 
+  it('keeps an aggregate prompt while leaving unreported cache counters blank', () => {
+    const aggregate = {
+      uncachedInputTokens: 0, outputTokens: 12, cacheReadTokens: 0, cacheWriteTokens: 0,
+      unclassifiedTokens: 98, partialRead: true, partialWrite: true,
+    }
+    expect(totalsFromProjections(STATS, aggregate)).toMatchObject({
+      context: 98, output: 12, cacheRead: null, cacheWrite: null, cacheHit: null, cacheContext: null,
+    })
+    expect(totalsFromProjections(STATS, { ...USAGE, partial: true })).toMatchObject({
+      context: null, output: null, cacheRead: null, cacheWrite: null, cacheHit: null, cacheContext: null,
+    })
+  })
+
   it('maps whole-session counts, tokens, cache, and speed', () => {
     const totals = totalsFromProjections(STATS, USAGE)!
     expect(totals.turnCount).toBe(10)

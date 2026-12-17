@@ -5,9 +5,13 @@ import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import LlmRuntime, { type GenerateOptions, type ReasoningEffortId, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import LlmRuntime, {
+  createAssistantMessage, createToolResultMessage, markAgentLoopRequest, type GenerateOptions, type ReasoningEffortId, type StreamChunk,
+} from '@deepseek-ai/dsh-llm'
 import { SubprocessExecutableNotFoundError, type SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import * as Cli from '../src/cli.ts'
+import { CodexThreads } from '../src/cli-thread.ts'
 import { runServer } from '../src/cli-server.ts'
 import { CodexReply, usageOf } from '../src/cli-protocol.ts'
 
@@ -56,6 +60,7 @@ describe('CLI discovery', () => {
 })
 
 function server(mode: 'answer' | 'signed-out' | 'interrupt' | 'approval' | 'invalid' | 'failed' | 'early' | 'malformed' | 'expired' | 'new-catalog' | 'cancelled') {
+  let account = 'first'
   const controller = new AbortController()
   const output = new PassThrough()
   const terminate = vi.fn(() => { output.end() })
@@ -70,7 +75,7 @@ function server(mode: 'answer' | 'signed-out' | 'interrupt' | 'approval' | 'inva
       messages.push(frame)
       const id = frame.id
       if (frame.method === 'initialize') send({ id, result: {} })
-      if (frame.method === 'account/read') send({ id, result: { account: mode === 'signed-out' ? null : { type: 'chatgpt' } } })
+      if (frame.method === 'account/read') send({ id, result: { account: mode === 'signed-out' ? null : { type: 'chatgpt', account } } })
       if (frame.method === 'model/list') send({ id, result: { data: mode === 'new-catalog' ? [
         { id: 'new', contextWindow: 2048, supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
       ] : [
@@ -84,7 +89,10 @@ function server(mode: 'answer' | 'signed-out' | 'interrupt' | 'approval' | 'inva
         for (const delta of text) message('item/agentMessage/delta', { delta })
         message('item/completed', { item: { type: 'agentMessage', text } })
         message('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: 10, outputTokens: 1 } } })
-        message('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: 12, cachedInputTokens: 8, outputTokens: 3 } } })
+        message('thread/tokenUsage/updated', { tokenUsage: {
+          total: { inputTokens: 12, cachedInputTokens: 8, outputTokens: 3 },
+          last: { inputTokens: 7, cachedInputTokens: 6, outputTokens: 2 },
+        } })
         message('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: 'invalid' } } })
         if (mode === 'approval') send({ id: 100, method: 'item/commandExecution/requestApproval' })
         if (mode === 'expired') send({ id: 4, error: { code: 401 } })
@@ -105,7 +113,7 @@ function server(mode: 'answer' | 'signed-out' | 'interrupt' | 'approval' | 'inva
     done: Promise.resolve({ exitCode: 0, signal: null }), terminate, waitForExit: async () => true,
   }))
   const connection = { subprocess: { spawn }, path: '', signal: controller.signal, graceMs: 1000, executable: '/test/codex' }
-  return { connection, messages, terminate, spawn, output }
+  return { connection, messages, terminate, spawn, output, switchAccount: () => { account = 'second' } }
 }
 
 async function collect<T>(stream: AsyncIterable<T>): Promise<T[]> {
@@ -113,6 +121,103 @@ async function collect<T>(stream: AsyncIterable<T>): Promise<T[]> {
   for await (const chunk of stream) chunks.push(chunk)
   return chunks
 }
+
+describe('Codex tool continuations', () => {
+  async function pending(idleMs = 60_000) {
+    const ctx = new Context()
+    const threads = new CodexThreads(ctx, idleMs)
+    onTestFinished(async () => { await threads.dispose(); await ctx.fiber.dispose() })
+    const fixture = server('answer')
+    const connection = { ...fixture.connection, id: 'pinned' }
+    const signal = new AbortController()
+    const first = markAgentLoopRequest({ ...request, sessionId: SessionId('lead'), signal: signal.signal })
+    const chunks = await collect(runServer(connection, first, threads))
+    const content = chunks.flatMap(chunk => chunk.type === 'block-end' ? [chunk.block] : [])
+    const call = content.find(block => block.type === 'tool-call')!
+    const assistant = createAssistantMessage({ content, source: { model: first.model, provider: first.provider } })
+    const result = createToolResultMessage({ callId: call.id, isError: false, content: [{ type: 'text', text: 'body' }] })
+    const next = markAgentLoopRequest({ ...first, messages: [...first.messages, assistant, result] })
+    return { fixture, connection, threads, next, call, signal }
+  }
+
+  it('continues the matching ephemeral thread with just the result and charges this turn once', async () => {
+    const { threads, connection, fixture, next, call } = await pending()
+    expect(fixture.terminate).not.toHaveBeenCalled()
+    const chunks = await collect(runServer(connection, next, threads))
+    expect(fixture.spawn).toHaveBeenCalledTimes(1)
+    expect(fixture.messages.map(frame => frame.method)).toEqual([
+      'initialize', 'initialized', 'account/read', 'thread/start', 'turn/start', 'account/read', 'turn/start',
+    ])
+    const params = fixture.messages.at(-1)?.params as { input: { text: string }[] }
+    expect(JSON.parse(params.input[0]!.text)).toEqual({
+      toolCallIds: [call.id], messages: [{ role: 'tool', toolCallId: call.id, isError: false, content: [{ type: 'text', text: 'body' }] }],
+    })
+    expect(chunks.filter(chunk => chunk.type === 'usage')).toEqual([{
+      type: 'usage', usage: { inputTokens: 1, cacheReadTokens: 6, outputTokens: 2, totalTokens: 9 },
+    }])
+    threads.clear(SessionId('other'))
+    expect(fixture.terminate).not.toHaveBeenCalled()
+    threads.clear(next.sessionId)
+    await threads.dispose()
+    expect(fixture.terminate).toHaveBeenCalledOnce()
+  })
+
+  it.each(['session', 'tools', 'compaction', 'model', 'signal', 'installation', 'purpose', 'reply', 'turn'] as const)(
+    'starts fresh after a change to %s', async (change) => {
+      const { threads, fixture, next } = await pending()
+      const fresh = server('answer')
+      const modified: GenerateOptions = { ...next }
+      if (change === 'model') modified.model = 'other'
+      if (change === 'session') modified.sessionId = SessionId('child')
+      if (change === 'tools') modified.tools = [{ ...request.tools![0]!, description: 'Different tool policy' }]
+      if (change === 'compaction') modified.messages = next.messages.slice(1)
+      if (change === 'reply') modified.messages = [...next.messages.slice(0, -1), next.messages[0]!]
+      if (change === 'purpose') modified.purpose = 'compaction'
+      if (change === 'signal') modified.signal = new AbortController().signal
+      if (change === 'turn') threads.clear(next.sessionId)
+      const connection = { ...fresh.connection, id: change === 'installation' ? 'other' : 'pinned' }
+      await collect(runServer(connection, markAgentLoopRequest(modified), threads))
+      expect(fixture.terminate).toHaveBeenCalledOnce()
+      expect(fresh.spawn).toHaveBeenCalledOnce()
+      expect(fresh.messages.filter(frame => frame.method === 'thread/start')).toHaveLength(1)
+    },
+  )
+
+  it('rechecks account identity before delivering results to a warm thread', async () => {
+    const { fixture, connection, threads, next } = await pending()
+    fixture.switchAccount()
+    await expect(collect(runServer(connection, next, threads))).rejects.toMatchObject({ code: 'AUTH' })
+    expect(fixture.messages.filter(frame => frame.method === 'turn/start')).toHaveLength(1)
+    expect(fixture.terminate).toHaveBeenCalledOnce()
+  })
+
+  it('closes the process immediately with reuse disabled', async () => {
+    const { fixture } = await pending(0)
+    expect(fixture.terminate).toHaveBeenCalledOnce()
+  })
+
+  it('expires an idle thread without requiring another request', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { fixture, threads } = await pending(50)
+      vi.advanceTimersByTime(49)
+      expect(fixture.terminate).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(fixture.terminate).toHaveBeenCalledOnce()
+      await threads.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('closes a parked process on cancellation and waits for removal of its directory', async () => {
+    const { fixture, threads, signal } = await pending()
+    signal.abort()
+    await threads.dispose()
+    expect(fixture.terminate).toHaveBeenCalledOnce()
+    await expect(realpath(fixture.spawn.mock.calls[0]![0].cwd)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+})
 
 describe('Codex app server', () => {
   it('lists available models in default-first order without sending a prompt', async () => {

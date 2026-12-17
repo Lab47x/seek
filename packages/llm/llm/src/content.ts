@@ -383,12 +383,25 @@ export function projectToolUpdates(
     return { messages: withoutDeveloperMessages(messages), tools }
   }
   const updates = new Map(messages.flatMap(message => message.role === 'developer' ? [[message.id, message.content] as const] : []))
-  if (history.updates.some(update => !updates.has(update.messageId))) {
-    // An auxiliary prefix may omit updates needed to activate historical declarations.
-    return { messages: withoutDeveloperMessages(messages), tools }
+  const cut = history.updates.findIndex(update => !updates.has(update.messageId))
+  let projectedHistory = history
+  if (cut !== -1) {
+    // A summary may end before an activation. Keep the same deferred schemas
+    // only when a complete, uninterrupted series still matches the live set.
+    // A hole, removal, redefinition or policy change requires a fresh baseline.
+    const declarations = [...history.tools, ...history.updates.flatMap(update => update.additions)]
+    const live = new Map(tools?.map(tool => [tool.name, JSON.stringify(tool)]))
+    const safe = toolUpdate === 'addition-only' && history.tools.length > 0
+      && history.updates.every((update, index) => update.additions.length > 0
+        && (index < cut
+          ? updates.get(update.messageId)?.every(block => block.type !== 'tool-removal')
+          : !updates.has(update.messageId)))
+      && declarations.length === live.size
+      && declarations.every(tool => live.get(tool.name) === JSON.stringify(tool) && live.delete(tool.name))
+    if (!safe) return { messages: withoutDeveloperMessages(messages), tools }
+  } else if (toolUpdate === 'addition-only') {
+    projectedHistory = rebaseAdditionOnlyHistory(history, updates)
   }
-
-  const projectedHistory = toolUpdate === 'addition-only' ? rebaseAdditionOnlyHistory(history, updates) : history
   const declarations = toolDeclarations(projectedHistory)
   const updateIds = new Set(history.updates.map(update => update.messageId))
   const retainedUpdateIds = new Set(projectedHistory.updates.map(update => update.messageId))

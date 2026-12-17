@@ -15,17 +15,19 @@ export function totalsFromProjections(
   usage: TokenUsageProjection | undefined,
 ): StatsTotals | null {
   if (stats === undefined || usage === undefined) return null
-  const context = usage.uncachedInputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
+  const measured = stats.steps > 0 && !usage.partial && usage.attempts !== 0
+  const context = usage.uncachedInputTokens + usage.cacheReadTokens + usage.cacheWriteTokens + (usage.unclassifiedTokens ?? 0)
+  const read = measured && !usage.partialRead ? usage.cacheReadTokens : null
   const active = stats.steps === 0 ? null : stats.llmMs + stats.toolMs
   return {
     turnCount: stats.turns,
     stepCount: stats.steps,
-    context: stats.steps === 0 ? null : context,
-    output: stats.steps === 0 ? null : usage.outputTokens,
-    cacheHit: context > 0 ? Math.min(1, usage.cacheReadTokens / context) : null,
-    cacheRead: stats.steps === 0 ? null : usage.cacheReadTokens,
-    cacheWrite: stats.steps === 0 ? null : usage.cacheWriteTokens,
-    cacheContext: stats.steps === 0 ? null : context,
+    context: measured ? context : null,
+    output: measured ? usage.outputTokens : null,
+    cacheHit: read !== null && context > 0 && !usage.unclassifiedTokens ? Math.min(1, read / context) : null,
+    cacheRead: read,
+    cacheWrite: measured && !usage.partialWrite ? usage.cacheWriteTokens : null,
+    cacheContext: read === null ? null : context,
     ttft: stats.ttftSteps === 0 ? null : stats.ttftMs,
     ttftPending: 0,
     model: stats.steps === 0 ? null : stats.llmMs,

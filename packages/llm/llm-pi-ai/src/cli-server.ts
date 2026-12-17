@@ -1,17 +1,19 @@
-/** One managed Codex App Server connection for account discovery or a single Seek model call. */
+/** One managed Codex App Server connection for discovery and verified Seek tool steps. */
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { LlmError } from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions, LlmDiscoveredModel, LlmModelReasoningInfo, ReasoningEffortId, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, GenerateOptions, LlmDiscoveredModel, LlmModelReasoningInfo, ReasoningEffortId, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
+import { digest, type CodexThreads, type Connection } from './cli-thread.ts'
 import { CodexReply, instructions, parseObject, record, turnParams, usageOf, validateControls } from './cli-protocol.ts'
 
 /** Host-selected execution parameters and the shared request cancellation signal. */
 export interface CodexConnection {
   readonly subprocess: Pick<SubprocessRuntime, 'spawn'>
+  readonly id?: string
   readonly executable: string
   readonly path: string
   readonly graceMs: number
@@ -62,50 +64,92 @@ function interrupted(signal: AbortSignal): LlmError {
   return new LlmError('Codex request cancelled.', 'ABORTED')
 }
 
-/**
- * A discovery call returns the account's models without generating text. A generation call owns one ephemeral
- * thread. The Seek history supplied on every call is the only conversation state retained between turns.
- * @param connection - trusted Host executable and lifetime.
- * @param request - model generation options, omitted for an explicit account check.
- * @returns the catalog for discovery and an empty list for inference.
- */
-export async function* runServer(
-  connection: CodexConnection, request?: GenerateOptions,
-): AsyncGenerator<StreamChunk, CodexModel[]> {
-  const { subprocess, executable, path, graceMs, signal } = connection
-  checkSignal(signal)
-  if (request) validateControls(request)
-  let usage: TokenUsage | undefined
-  let final = false
+async function launch({ subprocess, executable, path, graceMs, signal }: CodexConnection): Promise<Connection> {
   const cwd = await mkdtemp(join(tmpdir(), 'seek-codex-'))
+  const lifetime = new AbortController()
   try {
     checkSignal(signal)
     const child = subprocess.spawn({
       argv: [executable, 'app-server', '--stdio', ...flags],
-      cwd, graceMs, signal, stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
+      cwd, graceMs, signal: lifetime.signal, stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
       env: { PATH: path, NODE_OPTIONS: undefined, OPENAI_BASE_URL: undefined },
     })
     void child.done.catch(() => { child.terminate() })
     const { stdin, stdout, stderr } = child
-    stdin?.on('error', () => { child.terminate() })
-    stderr?.on('error', () => { child.terminate() })
-    stderr?.resume()
+    const stop = async () => {
+      lifetime.abort()
+      stdin?.end()
+      child.terminate()
+      await child.waitForExit()
+    }
     try {
       if (!stdin || !stdout) throw transport()
+      stdin.on('error', () => { child.terminate() })
+      stderr?.on('error', () => { child.terminate() })
+      stderr?.resume()
       const frames = createInterface({ input: stdout })[Symbol.asyncIterator]()
+      return {
+        child, lifetime, cwd, frames,
+        async close() {
+          try { await stop() } finally { await rm(cwd, { recursive: true, force: true }) }
+        },
+      }
+    } catch (error) {
+      await stop()
+      throw error
+    }
+  } catch (error) {
+    await rm(cwd, { recursive: true, force: true })
+    throw error
+  }
+}
+
+/**
+ * A discovery call lists account models. Inference starts an ephemeral thread unless the preceding
+ * tool call and the complete logged prefix match the current turn.
+ * @param connection - trusted Host executable and lifetime.
+ * @param request - model generation options, omitted for an explicit account check.
+ * @param threads - optional adapter-owned slot for a verified tool continuation.
+ * @returns the catalog for discovery and an empty list for inference.
+ */
+export async function* runServer(
+  connection: CodexConnection, request?: GenerateOptions, threads?: CodexThreads,
+): AsyncGenerator<StreamChunk, CodexModel[]> {
+  const { signal, id: installation } = connection
+  checkSignal(signal)
+  if (request) validateControls(request)
+  let usage: TokenUsage | undefined
+  let final = false
+  const epoch = threads?.epoch
+  try {
+    const prior = installation && request ? await threads?.take(installation, request) : undefined
+    const server = prior?.server ?? await launch(connection)
+    const { child, cwd, frames } = server
+    let parked = false
+    const abort = () => { server.lifetime.abort() }
+    signal.addEventListener('abort', abort, { once: true })
+    try {
+      checkSignal(signal)
+      const { stdin } = child
+      if (!stdin) throw transport()
       const send = (id: number | undefined, method: string, params?: object): void => {
         stdin.write(JSON.stringify({ id, method, params }) + '\n')
       }
-      send(1, 'initialize', { clientInfo: { name: 'seek', version: '1' } })
+      if (prior) send(2, 'account/read', { refreshToken: false })
+      else send(1, 'initialize', { clientInfo: { name: 'seek', version: '1' } })
       const reply = new CodexReply()
       const models: CodexModel[] = []
       let completed = ''
+      let account: string | undefined
       let threadId: string | undefined
+      let reusable = true
       let turnId: string | undefined
       let nextPage = 3
-      for await (const line of frames) {
-        if (signal.aborted) throw interrupted(signal)
-        const { id, method, params, result, error } = parseObject(line)
+      while (true) {
+        const line = await frames.next()
+        checkSignal(signal)
+        if (line.done) throw transport()
+        const { id, method, params, result, error } = parseObject(line.value)
         if (method !== undefined && id !== undefined) {
           // No native operation, credential prompt or escalation may run outside Seek's own consent flow.
           stdin.write(JSON.stringify({ id, error: { code: -32601, message: 'Use Seek tools' } }) + '\n')
@@ -121,8 +165,13 @@ export async function* runServer(
         } else if (id === 2) {
           if (!record(result)) throw transport()
           if (!record(result.account)) throw unavailable()
+          account = digest(result.account)
           if (!request) send(nextPage, 'model/list', {})
-          else send(3, 'thread/start', {
+          else if (prior) {
+            if (account !== prior.account) throw unavailable()
+            threadId = prior.threadId
+            send(4, 'turn/start', turnParams(threadId, request, prior))
+          } else send(3, 'thread/start', {
             cwd, ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only', baseInstructions: instructions,
             ...request.model === 'default' ? {} : { model: request.model },
           })
@@ -153,42 +202,47 @@ export async function* runServer(
           if (!record(result) || !record(result.turn) || typeof result.turn.id !== 'string') throw transport()
           turnId = result.turn.id
         } else if (request && threadId && record(params) && params.threadId === threadId) {
-          if (turnId && params.turnId !== undefined && params.turnId !== turnId) continue
+          if (!turnId || (params.turnId !== undefined && params.turnId !== turnId)) continue
           if (method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
             yield* reply.delta(params.delta)
           } else if (method === 'item/completed' && record(params.item)) {
-            if (params.item.type === 'agentMessage' && typeof params.item.text === 'string') completed = params.item.text
+            if (params.item.type === 'agentMessage' && typeof params.item.text === 'string') {
+              if (completed) reusable = false
+              completed = params.item.text
+            } else if (params.item.type !== 'userMessage' && params.item.type !== 'reasoning') reusable = false
           } else if (method === 'thread/tokenUsage/updated' && record(params.tokenUsage)) {
-            const observed = usageOf(params.tokenUsage.total)
+            // Thread totals include earlier turns. Each continuation makes one native call.
+            const observed = usageOf(prior ? params.tokenUsage.last : params.tokenUsage.total)
             if (observed) usage = observed
           } else if (method === 'turn/completed' && record(params.turn) && turnId && params.turn.id === turnId) {
             final = true
             if (params.turn.status !== 'completed') {
               throw new LlmError('Codex could not complete the turn. Check your model access and account limits.', 'INVALID_RESPONSE')
             }
-            const kind = yield* reply.finish(completed, request)
+            const answer: ContentBlock[] = []
+            const kind = yield* reply.finish(completed, request, answer)
             if (usage) {
               const measured = usage
               usage = undefined
               yield { type: 'usage', usage: measured }
+            }
+            if (kind === 'tool-calls' && reusable && account && installation && threads && epoch !== undefined) {
+              checkSignal(signal)
+              parked = threads.park(epoch, server, installation, request, threadId, account, answer)
             }
             yield { type: 'finish', reason: { kind } }
             return []
           }
         }
       }
-      throw transport()
     } finally {
-      stdin?.end()
-      child.terminate()
-      await child.waitForExit()
+      signal.removeEventListener('abort', abort)
+      if (!parked) await server.close()
     }
   } catch (error) {
     if (usage) yield { type: 'usage', usage: final ? usage : { ...usage, partial: true } }
     if (signal.aborted) throw interrupted(signal)
     if (error instanceof LlmError) throw error
     throw transport()
-  } finally {
-    await rm(cwd, { recursive: true, force: true })
   }
 }

@@ -488,6 +488,20 @@ describe('projectToolUpdates', () => {
     expect(projected.messages).toBe(messages)
   })
 
+  it('keeps an omitted trailing activation deferred only while its definition is authorised', () => {
+    const added = developer([{ type: 'tool-addition', toolName: 'fetch' }])
+    const history: ToolHistory = { tools: [search], updates: [{ messageId: added.id, additions: [fetch] }] }
+    const tools = [search, fetch]
+    const full = projectToolUpdates([prompt, added], tools, 'addition-only', history)
+    const prefix = projectToolUpdates([prompt], tools, 'addition-only', history)
+    expect(prefix.tools).toEqual(full.tools)
+    expect(prefix.tools?.[1]?.deferLoading).toBe(true)
+    expect(prefix.messages).toEqual([prompt])
+    for (const current of [[search], [search, { ...fetch, description: 'changed' }]]) {
+      expect(projectToolUpdates([prompt], current, 'addition-only', history).tools).toBe(current)
+    }
+  })
+
   it('uses current declarations without updates when history is missing or the prefix omits an update', () => {
     const added = developer([{ type: 'tool-addition', toolName: 'fetch' }])
     const history: ToolHistory = { tools: [search], updates: [{ messageId: added.id, additions: [fetch] }] }

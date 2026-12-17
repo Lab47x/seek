@@ -9,65 +9,75 @@ import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { ContextPressureProjection, TokenUsageProjection } from './projection.ts'
+import { classify } from './task-budget.ts'
 import { foldSurfaceProjection } from './surface-projection.ts'
 
-const zeroBuckets = (): TokenUsageProjection => ({
-  uncachedInputTokens: 0,
-  outputTokens: 0,
-  cacheReadTokens: 0,
-  cacheWriteTokens: 0,
-})
+const count = z.number().int().nonnegative()
+const projectionSchema = z.object({
+  uncachedInputTokens: count,
+  outputTokens: count,
+  cacheReadTokens: count,
+  cacheWriteTokens: count,
+  unclassifiedTokens: count.positive().optional(),
+  attempts: count,
+  partial: z.boolean(),
+  partialRead: z.boolean(),
+  partialWrite: z.boolean(),
+  inherited: z.object({ tokens: count, partial: z.boolean() }).strict().optional(),
+}).strict() satisfies z.ZodType<TokenUsageProjection>
 
-function residual(tokens: number): Pick<TokenUsageProjection, 'unclassifiedTokens'> {
-  return Number.isSafeInteger(tokens) && tokens > 0 ? { unclassifiedTokens: tokens } : {}
+type Totals = z.infer<typeof projectionSchema>
+
+function accumulate(before: Totals, sample: TokenUsage | undefined, inherited: boolean): Totals {
+  const charge = classify(sample)
+  if (inherited && before.inherited) {
+    return {
+      ...before,
+      inherited: {
+        tokens: before.inherited.tokens + (charge?.total ?? 0),
+        partial: before.inherited.partial || !charge?.exact,
+      },
+    }
+  }
+
+  const input = charge?.input ?? 0
+  const output = charge?.output ?? 0
+  const read = charge?.read ?? 0
+  const write = charge?.write ?? 0
+  const residual = (charge?.total ?? 0) - input - output - read - write
+  const unclassifiedTokens = (before.unclassifiedTokens ?? 0) + residual
+  return {
+    ...before,
+    attempts: before.attempts + 1,
+    partial: before.partial || !charge?.exact,
+    partialRead: before.partialRead || charge?.read == null,
+    partialWrite: before.partialWrite || charge?.write == null,
+    uncachedInputTokens: before.uncachedInputTokens + input,
+    outputTokens: before.outputTokens + output,
+    cacheReadTokens: before.cacheReadTokens + read,
+    cacheWriteTokens: before.cacheWriteTokens + write,
+    ...unclassifiedTokens > 0 ? { unclassifiedTokens } : {},
+  }
 }
 
-const bucketsFrom = (usage: TokenUsage): TokenUsageProjection => ({
-  uncachedInputTokens: usage.inputTokens,
-  outputTokens: usage.outputTokens,
-  cacheReadTokens: usage.cacheReadTokens ?? 0,
-  cacheWriteTokens: usage.cacheWriteTokens ?? 0,
-  ...residual((usage.totalTokens ?? 0) - usage.inputTokens - usage.outputTokens
-    - (usage.cacheReadTokens ?? 0) - (usage.cacheWriteTokens ?? 0)),
-})
+function sameTotals(a: Totals, b: Totals): boolean {
+  return a.attempts === b.attempts && a.partial === b.partial
+    && a.partialRead === b.partialRead && a.partialWrite === b.partialWrite
+    && a.uncachedInputTokens === b.uncachedInputTokens && a.outputTokens === b.outputTokens
+    && a.cacheReadTokens === b.cacheReadTokens && a.cacheWriteTokens === b.cacheWriteTokens
+    && a.unclassifiedTokens === b.unclassifiedTokens
+    && a.inherited?.tokens === b.inherited?.tokens && a.inherited?.partial === b.inherited?.partial
+}
 
-const bucketsEqual = (left: TokenUsageProjection, right: TokenUsageProjection): boolean =>
-  left.uncachedInputTokens === right.uncachedInputTokens
-  && left.outputTokens === right.outputTokens
-  && left.cacheReadTokens === right.cacheReadTokens
-  && left.cacheWriteTokens === right.cacheWriteTokens
-  && left.unclassifiedTokens === right.unclassifiedTokens
-
-const addReplacing = (
-  totals: TokenUsageProjection,
-  previous: TokenUsageProjection | undefined,
-  next: TokenUsageProjection,
-): TokenUsageProjection => ({
-  uncachedInputTokens: totals.uncachedInputTokens - (previous?.uncachedInputTokens ?? 0) + next.uncachedInputTokens,
-  outputTokens: totals.outputTokens - (previous?.outputTokens ?? 0) + next.outputTokens,
-  cacheReadTokens: totals.cacheReadTokens - (previous?.cacheReadTokens ?? 0) + next.cacheReadTokens,
-  cacheWriteTokens: totals.cacheWriteTokens - (previous?.cacheWriteTokens ?? 0) + next.cacheWriteTokens,
-  ...residual((totals.unclassifiedTokens ?? 0) - (previous?.unclassifiedTokens ?? 0) + (next.unclassifiedTokens ?? 0)),
-})
-
-const projectionSchema = z.object({
-  uncachedInputTokens: z.number().int().nonnegative(),
-  outputTokens: z.number().int().nonnegative(),
-  cacheReadTokens: z.number().int().nonnegative(),
-  cacheWriteTokens: z.number().int().nonnegative(),
-  unclassifiedTokens: z.number().int().positive().optional(),
-}).strict()
-
-/**
- * The token-usage unit's state schema — the one definition of the state
- * shape; the state type is inferred from it.
- */
 const tokenUsageStateSchema = z.object({
+  inheritedCount: count,
   totals: projectionSchema,
   last: z.object({
-    turn: z.number().int().nonnegative(),
-    step: z.number().int().nonnegative(),
-    buckets: projectionSchema,
+    turn: count,
+    step: count,
+    inherited: z.boolean(),
+    // Replacing the sample must also restore the previous coverage flags.
+    before: projectionSchema,
   }).nullable(),
 }).strict()
 
@@ -120,9 +130,17 @@ export type ContextPressureState = z.infer<typeof contextPressureStateSchema>
  */
 export const tokenUsageProjectionDefinition = {
   key: 'tokenUsage',
-  stateVersion: 3,
+  stateVersion: 4,
   stateSchema: tokenUsageStateSchema,
-  init: () => ({ totals: zeroBuckets(), last: null }),
+  init: (header, inheritedCount) => ({
+    inheritedCount: header.origin === 'subagent' ? inheritedCount : 0,
+    totals: {
+      uncachedInputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+      attempts: 0, partial: false, partialRead: false, partialWrite: false,
+      ...header.origin === 'subagent' ? { inherited: { tokens: 0, partial: false } } : {},
+    },
+    last: null,
+  }),
   apply: (state, event) => {
     if (event.type === 'compaction/summary' || event.type === 'compaction/prune' || event.type === 'image/offload') {
       return state.last === null ? state : { ...state, last: null }
@@ -135,23 +153,16 @@ export const tokenUsageProjectionDefinition = {
     if (event.type !== 'assistant/message' && event.type !== 'assistant/attempt') {
       return state
     }
-    const sample = usageOf(event)
-    if (sample === undefined) return state
     const { turn, step } = event.data
-    const usage: TokenUsage = sample
-
-    const buckets = bucketsFrom(usage)
-    const previous = state.last !== null
-      && state.last.turn === turn
-      && state.last.step === step
-      ? state.last.buckets
-      : undefined
-    if (previous !== undefined && bucketsEqual(previous, buckets)) return state
-
-    return {
-      totals: addReplacing(state.totals, previous, buckets),
-      last: { turn, step, buckets },
-    }
+    const inherited = event.seq < state.inheritedCount
+    const last = state.last
+    const replacing = last?.turn === turn && last.step === step && last.inherited === inherited
+    const sample = usageOf(event)
+    if (replacing && sample === undefined) return state
+    const before = replacing ? last.before : state.totals
+    const totals = accumulate(before, sample, inherited)
+    if (replacing && sameTotals(state.totals, totals)) return state
+    return { ...state, totals, last: { turn, step, inherited, before } }
   },
   wire: { viewSchema: projectionSchema, view: state => state.totals },
 } satisfies ProjectionDefinition<'tokenUsage', TokenUsageState>

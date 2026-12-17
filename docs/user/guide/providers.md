@@ -8,6 +8,8 @@ This guide assumes you started the Web UI through the [root README](../../../REA
 
 Sign in on the Host with `codex login`. In **Settings → Models**, confirm the Host, installation path and model. Reconnect after replacing the installation. For requests requiring an output token limit, choose a provider that supports it.
 
+When Codex asks Seek to run a tool, Seek can return the results on the same temporary thread. This requires the same session, model, instructions, tool definitions and conversation prefix. Compaction or a changed prefix starts a fresh thread. Cache reads depend on the provider. Set `threadIdleMs: 0` on `seek-cli` to disable reuse.
+
 ## Configure DeepSeek
 
 Open **Settings → Models**. The DeepSeek API card exposes one API-key field; enter the key and save it.

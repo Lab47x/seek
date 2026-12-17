@@ -46,6 +46,7 @@ describe('session title normalization', () => {
     expect(normalizeSessionTitle('\u001B]0;stolen\u0007  Hello\t brave\nnew world  ', 80))
       .toBe('Hello brave new world')
     expect(fallbackSessionTitle('one two three four', 3, 80)).toBe('one two three')
+    expect(fallbackSessionTitle('Project\r\nprivate detail', 5, 40)).toBe('Project')
     expect(fallbackSessionTitle('你好世界', 5, 7)).toBe('你好')
     expect(Buffer.byteLength(fallbackSessionTitle('😀😀', 5, 5), 'utf8')).toBe(4)
   })
@@ -80,13 +81,13 @@ describe('SessionTitleService', () => {
       type: 'session/title',
       seq: 2,
       data: {
-        title: 'Build log-backed session titles please',
+        title: 'Build',
         messageSeqs: [message.seq],
         source: { kind: 'fallback' },
       },
     })
     expect(ctx.sessionTitle.get(session)).toEqual({
-      title: 'Build log-backed session titles please',
+      title: 'Build',
       messageSeqs: [message.seq],
       source: { kind: 'fallback' },
       eventSeq: 2,

@@ -34,6 +34,8 @@ kind: "package-reference"
 <a id="reference-previews"></a>
 ## 引用预览
 
+任务用量把不完整的数据标为未知或下限。按配置估算的美元金额注明费率版本或混合费率。工作智能体用量不含继承的消息。状态面板显示此前未结算的尝试和尚次压缩后已统计的主智能体调用次数。
+
 图片拖放回调通过图片入口的注入接口从 [ui-file-drag](../ui-file-drag/README.zh.md) 获取。
 
 已发送的普通文件附件保留草稿中的[文件卡片圆角](../../../docs/ui-radius.zh.md#radius-scale)。
@@ -92,9 +94,9 @@ Chat 在 `MarkdownDelegateProvider.getTriggerProps` 接入处适配 Markdown 目
 
 只有当已加载窗口包含 `turn/start`，且每次已启动的模型尝试都报告安全、精确的用量时，已完成轮次才显示可展开的用量行。该行会省略不可用的可选用量桶。记账不完整或相互矛盾时，整个详情都不显示，避免把部分总量冒充完整结果。
 
-设置 → 通用设置 → 会话偏好 → 性能与用量位于显示代码工作视图之后，将 `ui-chat.performanceUsage` 保存为 `detailed`（默认）或 `compact`。简洁模式仅在输入框下方显示可用的输出速度和缓存命中率，不显示统计交互卡片或每轮用量。详细模式提供会话统计和每轮 token 用量。两种模式的已完成轮次页脚均不显示耗时。该偏好仅影响展示，记账和 Session 事件保持完整。
+设置 → 通用设置 → 会话偏好 → 性能与用量将 `ui-chat.performanceUsage` 保存为 `detailed`（默认）或 `compact`。简洁模式保留简短读数，点击即可查看用量。详细模式还会显示会话统计和每轮 token 用量。该偏好仅影响展示。
 
-输入框从 [`sessionStats`](../../session/session-stats/README.zh.md) 读取活动统计，从 `tokenUsage` 读取用量。每个控件在对应的投影提供读数后才显示。即使模型已经报告输出 token 数，两种模式也都要等到首次收到 `step/end` 后才会显示活动统计。加载更早的消息或压缩历史均不会改变全会话总数。
+输入框在首次收到 `step/end` 后从 [`sessionStats`](../../session/session-stats/README.zh.md) 读取活动统计。有计量任务活动时，用量按钮显示 `taskUsage`，旧会话则使用 `tokenUsage`。部分统计表示至少一项费用缺失或尚未结算。即使已知总量为零，也会显示未知价格和缓存计数。
 
 输入框统计信息由两个 `conversation.composer.dock` 列表条目组成：`activity`（order 0，轮次数、步骤数与输出速度，以及 LLM 耗时、工具耗时与 TTFT）和 `usage`（order 1，token 总量与缓存命中）。这些控件遵循公共的[统计控件圆角规则](../../../docs/ui-radius.zh.md#radius-scale)。其他插件以相同的 id 和相同的 `order` 注册即可替换某个控件；dock 按 `order` 排列各行，更低的 `priority` 决定由替换者渲染：动态插件会自动获得，静态组合的插件需显式传入。以新 id 注册则新增控件。每个控件在 `data-composer-stat` 中携带其 id。按下 Escape，或在已打开的对话框之外发生 pointerdown 或点击时，该对话框会关闭，因此用指针或键盘激活另一个控件会切换对话框，而不会叠加两个。读数被省略号截断时，提示气泡会显示完整读数。带对话框的控件在悬停或键盘聚焦时显示，对话框打开期间不显示；没有对话框的读数在悬停、点击或轻触时显示。会话统计对话框的标题行显示轮次数与步骤数。统计对话框通过 CSS 锚点定位，并按布局视口限制尺寸；浏览器缩放和平移时随页面移动，因此可以超出视觉视口。较高的对话框内容可在内部滚动。
 

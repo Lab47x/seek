@@ -19,7 +19,7 @@ import {
   resolveTargetPolicy,
 } from '@deepseek-ai/dsh-compaction-basic/src/config.ts'
 import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
-import LlmRuntime, { createUserMessage, type ToolCallId, CONTEXT_WINDOW_EXCEEDED_CODE, createSystemMessage, createToolResultMessage, LlmAdapter , createMessage } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createDeveloperMessage, createUserMessage, type ToolCallId, CONTEXT_WINDOW_EXCEEDED_CODE, createSystemMessage, createToolResultMessage, LlmAdapter , createMessage } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {
   ContentBlock,
@@ -1596,6 +1596,32 @@ describe('default one-shot summarizer', () => {
     expect(Object.isFrozen(instruction?.content[0])).toBe(true)
     expect(result.shadowedSeqs).toEqual(nodes.slice(start, start + 2))
     if (system !== undefined) expect(session.surface.nodes[0]).toBe(nodes[0])
+  })
+
+  it('omits former tool schemas and their activation records on an alternate summary route', async () => {
+    const { ctx, compact } = await summarizerHarness([], undefined, MODEL, {
+      auto: false, summarizationProvider: 'alternate', summarizationModel: 'alternate',
+    })
+    const alternate = new ScriptedAdapter([{ type: 'text', text: 'summary' }])
+    ctx.llm.registerAdapter(['alternate'], alternate)
+    const session = await conversation(ctx, 2)
+    const tool = { name: 'removed_tool', description: 'private-schema-marker', parameters: {} }
+    const header = session.append('request/header', {
+      header: { config: { provider: MODEL, model: MODEL }, tools: [tool] }, reason: 'change',
+    })
+    session.append('developer/message', {
+      turn: 2, step: 1, headerSeq: header.seq,
+      message: createDeveloperMessage({
+        source: { kind: 'tool-registry' }, content: [{ type: 'tool-addition', toolName: tool.name }],
+      }),
+    }, { surfaceOp: 'append' })
+    const nodes = [...session.surface.nodes]
+    await compact.compactRegion(nodes[0]!, nodes.at(-1)!, agent(session, MODEL), SIGNAL)
+    expect(alternate.lastOptions?.purpose).toBe('compaction')
+    expect(alternate.lastOptions?.tools).toBeUndefined()
+    expect(alternate.lastOptions?.toolHistory).toBeUndefined()
+    expect(JSON.stringify(alternate.lastOptions)).not.toMatch(/removed_tool|private-schema-marker/)
+    expect(JSON.stringify(session.snapshotEvents())).toContain('private-schema-marker')
   })
 
   it('requires complete raw output when a subclass marks one local LLM stream call', () => {
