@@ -67,14 +67,13 @@ function formatTokens(value: number, t: TranslateNS<typeof NS>): string {
   return t('tokens.million', { value: scaled(value / 1_000_000) })
 }
 
-/** Sum the four disjoint durable provider-usage buckets. */
+/** Only display a worker total when all attempts have an exact token count. */
 function tokenTotal(
   usage: SessionProjectionMap['tokenUsage'] | undefined,
 ): number | undefined {
-  return usage === undefined
-    ? undefined
-    : usage.uncachedInputTokens + usage.outputTokens
-      + usage.cacheReadTokens + usage.cacheWriteTokens
+  if (!usage || usage.partial || usage.attempts === 0) return undefined
+  return usage.uncachedInputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
+    + (usage.unclassifiedTokens ?? 0)
 }
 
 /** Exact whole-second active-turn duration for one catalog row. */
@@ -513,7 +512,13 @@ export function subagentActivities(
         time = timing?.lastTurnEndedAt ?? Math.max(summary?.updatedAt ?? 0, entry.createdAt)
       }
       const { primaryLabel, secondaryLabel, modeLabel } = describeCatalogEntry(entry, summary, t)
-      const activityLabel = entryActivityLabel(external, running, status === 'done', t)
+      const receipt = parentSessionId === sessionId
+        ? projections[parentSessionId]?.values.codingPhases?.entries.find(row => row.childId === entry.id)
+        : undefined
+      const activityLabel = receipt === undefined || running
+        ? entryActivityLabel(external, running, status === 'done', t)
+        : t(`phase.${receipt.status}`)
+      if (receipt !== undefined && !running) status = receipt.status === 'blocked' ? 'failed' : 'done'
       let stoppedDurationMs: number | undefined
       if (!running && timing !== undefined) {
         stoppedDurationMs = timing.active === undefined
@@ -528,9 +533,9 @@ export function subagentActivities(
       items.push({
         id: entry.id,
         status,
-        text: primaryLabel,
+        text: receipt === undefined ? primaryLabel : `${t(`phase.${receipt.phase}`)} · ${activityLabel}`,
         time,
-        action: external
+        action: receipt !== undefined ? { kind: 'expand' } : external
           ? undefined
           : { kind: 'goto', onClick: openHandler({ parentSessionId, childSessionId: entry.id, mode: entry.mode }) },
         details: {

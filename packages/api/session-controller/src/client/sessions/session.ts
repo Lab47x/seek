@@ -136,6 +136,7 @@ export class Session implements SessionFace {
   /** New Session display state; unknown bare sessions begin conservatively blank. */
   private blankBit = true
   private removed = false
+  private stops = 0
   private promptError: PromptError | null = null
   private lastAgentError: string | null = null
   /** Local submission echoes, insertion-ordered, including those the Host has not accepted yet. */
@@ -371,18 +372,23 @@ export class Session implements SessionFace {
    * land in promptError (same error-strip display slot). A subagent address
    * routes through `subagents.interruptByUser`, authorized on the target Session
    * without requiring a live parent Agent.
+   * @param scope - task cancels descendants of ordinary Sessions. Child views always interrupt one worker.
    * @returns the cancel result.
    */
-  async cancel(): Promise<RemoteResult<{ accepted: true }>> {
+  async cancel(scope?: 'task' | 'turn'): Promise<RemoteResult<{ accepted: true }>> {
     const address = this.address
-    const result = address !== undefined
-      ? await this.remote.subagents.interruptByUser(address.childSessionId)
-      : await this.remote.session.cancel({ sessionId: this.sessionId })
-    if (!result.ok) {
-      this.promptError = { op: 'stop', error: result.error }
+    this.stops++
+    this.notifier.markDirty()
+    try {
+      const result = address !== undefined
+        ? await this.remote.subagents.interruptByUser(address.childSessionId)
+        : await this.remote.session.cancel({ sessionId: this.sessionId, ...scope === undefined ? {} : { scope } })
+      if (!result.ok) this.promptError = { op: 'stop', error: result.error }
+      return result
+    } finally {
+      this.stops--
       this.notifier.markDirty()
     }
-    return result
   }
 
   /**
@@ -1051,6 +1057,7 @@ export class Session implements SessionFace {
       sessionId: this.sessionId,
       pendingSubmissions: this.acceptedSubmissions,
       running: this.running,
+      ...this.stops > 0 ? { stopping: true as const } : {},
       subagent: this.address === undefined
         ? null
         : {

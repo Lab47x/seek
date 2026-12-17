@@ -30,6 +30,9 @@
       "path": "../../core/tools"
     },
     {
+      "path": "../../shell/shell"
+    },
+    {
       "path": "../../core/scope"
     },
     {
@@ -55,6 +58,9 @@
     },
     {
       "path": "../../session-query/session-query"
+    },
+    {
+      "path": "../../deliverables/workspace-changes"
     },
     {
       "path": "../../workspace/workspace"

@@ -31,6 +31,7 @@ declare module '@deepseek-ai/dsh-llm' {
 
 async function commandHarness(
   childMode?: 'continuable' | 'seeded-continuable' | 'seed-only' | 'one-shot' | 'unknown' | 'corrupt',
+  timeoutMs?: number,
 ): Promise<{
   ctx: Context
   controller: SessionCommandController
@@ -119,7 +120,7 @@ async function commandHarness(
   vi.spyOn(agents, 'composeAgent').mockResolvedValue({ setup: () => {} })
   return {
     ctx,
-    controller: new SessionCommandController(ctx, agents, '/workspace'),
+    controller: new SessionCommandController(ctx, agents, '/workspace', timeoutMs),
     agent,
     inbox,
     steer,
@@ -160,6 +161,64 @@ describe('Session queue commands', () => {
       await expect(controller.updateQueue({
         sessionId: brandString<SessionId>('cold-child'), itemId: brandString<MessageId>('pending'), action: { kind: 'remove' },
       })).rejects.toBe(error)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('keeps recovery instructions bound to the host-selected attempt', async () => {
+    const { ctx, controller, agent, inbox } = await commandHarness()
+    const recovery = createUserMessage({
+      content: [{ type: 'text', text: 'Review and retry' }],
+      source: { kind: 'subagent-phase-retry', childId: agent.id, form: 'notice', summary: 'Retry' },
+    })
+    try {
+      inbox.append('next-turn', recovery)
+      await expect(controller.updateQueue({
+        sessionId: agent.id, itemId: recovery.id, action: { kind: 'edit', content: [{ type: 'text', text: 'Other work' }] },
+      })).rejects.toMatchObject({ code: 'session/queue-item-not-found' })
+      expect(inbox.nextTurn[0]?.content).toEqual(recovery.content)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('waits for the owned job to settle before acknowledging task Stop', async () => {
+    const { ctx, controller, agent } = await commandHarness(undefined, 2000)
+    const settled = Promise.withResolvers<{ status: 'killed' }>()
+    const wait = vi.fn(() => settled.promise)
+    const kill = vi.fn()
+    ctx.provide('jobs', {
+      kill, wait, list: () => [{ owner: agent.id, id: 'owned', status: 'running' }],
+    } as never)
+    try {
+      const received = vi.fn()
+      const stop = controller.cancel({ sessionId: agent.id, scope: 'task' }).then(received)
+      await vi.waitFor(() => { expect(wait).toHaveBeenCalledWith('owned', 2000, agent.id) })
+      expect(received).not.toHaveBeenCalled()
+      expect(kill).toHaveBeenCalledExactlyOnceWith('owned', agent.id)
+      settled.resolve({ status: 'killed' })
+      await stop
+      expect(received).toHaveBeenCalledWith({ accepted: true })
+    } finally {
+      settled.resolve({ status: 'killed' })
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('reports uncertain task jobs without cancelling unowned jobs or jobs on turn Stop', async () => {
+    const { ctx, controller, agent } = await commandHarness()
+    const kill = vi.fn()
+    const job = { owner: agent.id, id: 'owned', status: 'running' }
+    ctx.provide('jobs', {
+      kill, list: () => [job, { id: 'global', status: 'running' }], get: () => job,
+    } as never)
+    try {
+      await controller.cancel({ sessionId: agent.id })
+      expect(kill).not.toHaveBeenCalled()
+      await expect(controller.cancel({ sessionId: agent.id, scope: 'task' }))
+        .rejects.toMatchObject({ code: 'session/jobs-unsettled', details: { count: 1 } })
+      expect(kill).toHaveBeenCalledExactlyOnceWith('owned', agent.id)
     } finally {
       await ctx.fiber.dispose()
     }
@@ -249,7 +308,11 @@ describe('Session queue commands', () => {
     await expectFailure(Promise.resolve().then(() => controller.cancel({
       sessionId: brandString<SessionId>('missing'),
     })), 'session/not-found')
-    expect(controller.cancel({ sessionId: agent.id })).toEqual({ accepted: true })
+    const idle = vi.spyOn(agent, 'whenIdle')
+    expect(await controller.cancel({ sessionId: agent.id })).toEqual({ accepted: true })
+    expect(idle).not.toHaveBeenCalled()
+    expect(await controller.cancel({ sessionId: agent.id, scope: 'task' })).toEqual({ accepted: true })
+    expect(idle).toHaveBeenCalledOnce()
     expect(cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: true })
     await ctx.fiber.dispose()
   })

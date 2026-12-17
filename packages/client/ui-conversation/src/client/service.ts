@@ -59,7 +59,7 @@ export interface IConversation {
    */
   updateQueue(itemId: MessageId, action: QueueAction): Promise<void>
   /**
-   * Cancel the scoped session's in-flight turn while preserving its pending Queue.
+   * Stop the root task or scoped worker while preserving its pending Queue.
    * @returns completion; failures reject as in send.
    */
   cancel(): Promise<void>
@@ -550,10 +550,10 @@ export class ConversationController extends Service implements IConversation {
     }
   }
 
-  /** Cancel the scoped session's in-flight turn while preserving Queue (failures land in promptError and reject, as in send). */
+  /** Stop the root task or scoped worker while preserving Queue (failures land in promptError and reject, as in send). */
   async cancel(): Promise<void> {
     const session = this.scopedSession('cancel')
-    const result = await session.cancel()
+    const result = await session.cancel('task')
     if (!result.ok) throw new Error(`conversation.cancel failed: ${result.error.code}: ${result.error.message}`)
   }
 

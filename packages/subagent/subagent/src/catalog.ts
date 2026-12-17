@@ -149,9 +149,16 @@ export const subagentCatalogProjectionDefinition = {
 export function establishCatalogChild(
   parent: Session,
   child: SessionHeader,
-  descriptor: { readonly mode: 'continuable'; readonly label: string },
+  descriptor: KnownCatalogMode,
   name: string,
 ): void {
+  if (descriptor.mode === 'one-shot') {
+    parent.append('subagent/catalog', {
+      version: 1, childId: child.id, childCreatedAt: child.createdAt, mode: descriptor.mode,
+      ...descriptor.label === undefined ? {} : { label: descriptor.label },
+    })
+    return
+  }
   parent.append('subagent/catalog', {
     version: SUBAGENT_CATALOG_VERSION,
     childId: child.id,

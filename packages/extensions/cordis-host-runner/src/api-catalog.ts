@@ -4412,10 +4412,10 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'acknowledgement that the queue mutation was applied.',
       },
       {
-        signature: '@Remote(\'cancel\') cancel(request: SessionCancelRequest): SessionCancelValue',
-        description: 'Cancel one active Agent turn without dropping its pending inbox.',
-        parameters: [{ name: 'request', description: 'Session whose active Agent turn is cancelled.' }],
-        returns: 'acknowledgement that cancellation was requested.',
+        signature: '@Remote(\'cancel\') async cancel(request: SessionCancelRequest): Promise<SessionCancelValue>',
+        description: 'Cancel a turn or its whole task without dropping the root inbox.',
+        parameters: [{ name: 'request', description: 'ordinary Session and optional task-wide scope.' }],
+        returns: 'acknowledgement after cancellation, including task teardown when requested.',
       },
       {
         signature: '@Remote events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage>',
@@ -5412,6 +5412,24 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'caller', description: 'exact live Agent whose subagent ancestry selects the tree.' }],
         returns: 'the live root; ordinary Session forks lead independent trees.',
         throws: ['when the caller or its runtime owner is unavailable.'],
+      },
+      {
+        signature: 'stopTask(root: Agent): Promise<void>',
+        description: 'Cancel the current task, including starting and resident children. Pending root input survives for a later wake. Do not await from a driver being cancelled.',
+        parameters: [{ name: 'root', description: 'exact live ordinary Agent.' }],
+        returns: 'completion after root quiescence and child resource release.',
+      },
+      {
+        signature: '@Remote({ name: \'retryPhase\', resources: { session: request => request.sessionId } }) retryPhase(request: { sessionId: SessionId; childId: SessionId }, signal: AbortSignal): Promise<{ accepted: boolean }>',
+        description: 'Queue a bounded retry against one failed worker and its original task.',
+        parameters: [{ name: 'request', description: 'owner Session and expected latest attempt.' }, { name: 'signal', description: 'cancellation before inbox acceptance.' }],
+        returns: 'whether this attempt is already requested or was just admitted.',
+      },
+      {
+        signature: 'runCodingPhase(request: CodingPhaseRequest): Promise<CodingPhaseEvidence>',
+        description: 'Run one phase and collect the host-observed check and Git evidence for its tool receipt.',
+        parameters: [{ name: 'request', description: 'lead request with the original brief on Reproduce.' }],
+        returns: 'the worker receipt, including the next admissible step.',
       },
       {
         signature: 'capacityOf(caller: Agent): SubagentCapacity',
@@ -8257,6 +8275,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'CliRunOptions',
     declaration: 'export interface CliRunOptions {\n    readonly awaitsUser?: boolean;\n    readonly onLine?: (stream: \'stdout\' | \'stderr\', line: string) => void;\n}',
+  },
+  {
+    name: 'CodingPhase',
+    declaration: 'export type CodingPhase = \'reproduce\' | \'edit\' | \'verify\';',
+  },
+  {
+    name: 'CodingPhaseEvidence',
+    declaration: 'export type CodingPhaseEvidence = {\n    kind: \'coding-phase\';\n    phase: CodingPhase;\n    objective: string;\n    check: string;\n    paths: string[];\n    childId: SessionId;\n    status: \'verified\' | \'returned\' | \'blocked\' | \'passed\';\n    checkout: CheckoutId;\n    instruction: number;\n    directory: number;\n    policy: string;\n    checkCallId: ToolCallId | null;\n    outcome: \'missing\' | \'denied\' | \'stopped\' | \'timed-out\' | \'promoted\' | \'inconclusive\' | \'passed\' | \'failed\';\n    duplicate: boolean;\n    mutations: {\n        path: string;\n        before: string | null;\n        after: string;\n        callId: ToolCallId;\n    }[];\n    usage: {\n        calls: number;\n        tools: number;\n        refused: number;\n        input: number;\n        output: number;\n        cached: number;\n        incomplete: boolean;\n    };\n    blockerCode: \'none\' | \'worker\' | \'conflict\' | \'check\' | \'scope\' | \'uncertain\' | \'limit\';\n    next: CodingPhase | \'done\';\n    base: string;\n    revision: string;\n    changed: string[];\n    answer: string;\n    blocker: string;\n    exitCode: number | null;\n};',
+  },
+  {
+    name: 'CodingPhaseRequest',
+    declaration: 'export interface CodingPhaseRequest extends Pick<SubagentActivationSpec, \'agentOptions\' | \'agentPreset\' | \'maxDepth\'> {\n    readonly parent: Agent;\n    readonly signal: AbortSignal;\n    readonly provider: string;\n    readonly phase: CodingPhase;\n    readonly objective?: string | undefined;\n    readonly check?: string | undefined;\n    readonly paths?: string[] | undefined;\n}',
   },
   {
     name: 'CollectedOutput',
@@ -12200,7 +12230,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionCancelRequest',
-    declaration: 'export interface SessionCancelRequest {\n    readonly sessionId: SessionId;\n}',
+    declaration: 'export interface SessionCancelRequest {\n    readonly scope?: \'turn\' | \'task\';\n    readonly sessionId: SessionId;\n}',
   },
   {
     name: 'SessionCancelValue',
@@ -13248,7 +13278,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentActivationSpec',
-    declaration: 'export interface SubagentActivationSpec extends Omit<SubagentStartRequest, \'label\' | \'signal\'> {\n    readonly provider: string;\n    readonly label: string;\n    readonly name?: string;\n    readonly childId?: SessionId;\n    readonly signal: AbortSignal;\n    readonly delivery: \'parent\' | \'caller\';\n}',
+    declaration: 'export interface SubagentActivationSpec extends Omit<SubagentStartRequest, \'label\' | \'signal\'> {\n    readonly provider: string;\n    readonly label: string;\n    readonly name?: string;\n    readonly oneShot?: true;\n    readonly childId?: SessionId;\n    readonly signal: AbortSignal;\n    readonly delivery: \'parent\' | \'caller\';\n}',
   },
   {
     name: 'SubagentCapabilities',
@@ -13324,7 +13354,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentRuntime',
-    declaration: 'export class SubagentRuntime extends TypertRemoteService {\n    static Config;\n    static inject;\n    constructor(ctx: Context, private config: Config);\n    get maxActiveSubagents(): number;\n    resolveMaxDepth(configured?: number | \'provider-managed\'): number | undefined;\n    startActivation(spec: SubagentActivationSpec & {\n        readonly childId: SessionId;\n    }): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>;\n    rootOf(caller: Agent): Agent;\n    capacityOf(caller: Agent): SubagentCapacity;\n    namesOf(agent: Agent): SubagentMemberNames;\n    async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId>;\n    async waitForTreeWork(root: Agent): Promise<boolean>;\n    async sendMessage(sender: Agent, targetId: SessionId, content: ContentBlock[], options: SubagentSendMessageOptions): Promise<MessageId>;\n    interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void;\n    async selectModel(childId: SessionId, selection: Readonly<ModelSelection>, authority: SubagentInterruptAuthority, signal: AbortSignal): Promise<ModelSelection>;\n    async drainDescendants(parents: readonly Agent[]): Promise<void>;\n    listDescendants(rootSessionId: SessionId, signal?: AbortSignal): Promise<SubagentDescendantListEntry[]>;\n    @Remote({ name: \'prompt\', resources: { session: request => request.childSessionId } })\n    async prompt(request: /* …truncated — full shape in source */',
+    declaration: 'export class SubagentRuntime extends TypertRemoteService {\n    static Config;\n    static inject;\n    constructor(ctx: Context, private config: Config);\n    get maxActiveSubagents(): number;\n    resolveMaxDepth(configured?: number | \'provider-managed\'): number | undefined;\n    startActivation(spec: SubagentActivationSpec & {\n        readonly childId: SessionId;\n    }): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>;\n    rootOf(caller: Agent): Agent;\n    stopTask(root: Agent): Promise<void>;\n    get supportsCodingPhases(): boolean;\n    @Remote({ name: \'retryPhase\', resources: { session: request => request.sessionId } })\n    retryPhase(request: {\n        sessionId: SessionId;\n        childId: SessionId;\n    }, signal: AbortSignal): Promise<{\n        accepted: boolean;\n    }>;\n    runCodingPhase(request: CodingPhaseRequest): Promise<CodingPhaseEvidence>;\n    capacityOf(caller: Agent): SubagentCapacity;\n    namesOf(agent: Agent): SubagentMemberNames;\n    async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId>;\n    async waitForTreeWork(root: Agent): Promise<boolean>;\n    async sendMessage(sender: Agent, targetId: SessionId, content: ContentBlock[], options: SubagentSendMessageOptions): Promise<MessageId>;\n    interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void;\n    async selectModel(childId: SessionId, selectio /* …truncated — full shape in source */',
   },
   {
     name: 'SubagentSelectModelReceipt',

@@ -279,6 +279,8 @@ export interface Config {
   readonly nativeOpen?: never
   /** Positive integral milliseconds of list work before yielding between complete rows. */
   readonly listWorkSliceMs?: number
+  /** Milliseconds to wait for owned jobs after task cancellation before reporting uncertainty. */
+  readonly taskStopTimeoutMs?: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-session-controller -->
@@ -4998,11 +5000,29 @@ export type JournalMode = 'wal' | 'delete' | 'truncate' | 'persist'
 
 ```ts config-catalog
 /** Host configuration for continuable subagent capacity. */
-export interface Config {
+export interface Config extends PhaseLimits {
   /** Maximum live children sharing uninterrupted continuable parent links; defaults to 8. */
   maxActiveSubagents: Volatile<number>
   /** Default delegation depth for tools without an explicit limit; defaults to 1. */
   maxDepth: Volatile<number>
+  /** Restrict every worker to the local runtime and enforce maxDepth across all routes. */
+  strictTask: boolean
+}
+
+/** Maximum serialized handoff, collection sizes and worker dispatches inside the task budget. */
+export interface PhaseLimits {
+  /** Maximum UTF-8 bytes per serialized assignment or report. */
+  readonly phaseBytes: number
+  /** Maximum estimated tokens per handoff, bounded by its UTF-8 byte length. */
+  readonly phaseTokens: number
+  /** Maximum entries in each file, mutation or blocker list. */
+  readonly phaseItems: number
+  /** Maximum model dispatches by one worker. */
+  readonly phaseCalls: number
+  /** Maximum tool calls by one worker. */
+  readonly phaseTools: number
+  /** Check commands require a read-only sandbox unless the operator explicitly trusts local execution. */
+  readonly phaseCheckPolicy: 'read-only' | 'trusted-local'
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-subagent -->
@@ -6085,6 +6105,8 @@ export interface Config extends PresetSelectionConfig {
    * enable model selection. Discovery is removed when this instance unloads.
    */
   modelDiscovery?: boolean
+  /** Enable sequential coding phases on this fresh worker provider in a native tool scope. */
+  codingPhases?: boolean
   /**
    * Agent options applied to every child; omitted fields use child-loop defaults.
    */

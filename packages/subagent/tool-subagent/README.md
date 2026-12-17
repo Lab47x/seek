@@ -48,10 +48,13 @@ Load the subagent service, an in-process or remote backend, and this tool; then 
 | `toolName` | `subagent` | Model-facing tool name; distinct for every loaded instance |
 | `modelSelection` | `false` | Expose optional child route fields; requires provider `agentOptions` support |
 | `modelDiscovery` | `false` | Register `list_subagent_models`; enable on one instance per tool scope |
+| `codingPhases` | `false` | Register `coding_phase` for native calls on one fresh local worker provider |
 | `agentOptions` | — | Configured child `provider`, `model`, adapter-owned `reasoningEffort`, and positive `maxTokens` defaults; requires provider `agentOptions` support and overlays any provider-owned route defaults |
 | `agentPreset` | — | Default independent child preset id; requires in-process spawn |
 | `allowedAgentPresets` | — | Non-empty preset-id allowlist exposed as the model's optional `agent_preset` enum; must include `agentPreset` when both are set |
 | `maxDepth` | Host setting (`1`) | Absolute delegation-depth cap (`0` forbids delegation); `'provider-managed'` sends no cap to an out-of-process provider |
+
+Use direct checks for small fixes. For larger fixes, start `coding_phase` with `phase` set to `reproduce`, an `objective`, exact repository-relative `paths` and a deterministic Bash `check`. Use a committed local Git root without submodules, workspace checkpoints and a supported [check policy](../subagent/README.md). Each worker inherits the configured delegation limits, preset and model options. Follow the receipt’s `next` with only the phase name. Reproduce requires one foreground exit 1. Edit must account for every changed file with its own successful writes. Verify requires one exit 0 on the edited tree. An assertion failure reopens Edit. Reconcile the worktree and restart Reproduce after uncertain writes or changes to checkout, instructions or permissions. The lead reviews the combined diff and test coverage before accepting the result.
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-tool-subagent) is the exhaustive source for every accepted field and its JSDoc.
 

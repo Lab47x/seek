@@ -146,6 +146,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     }
     'session/attachment-invalid': { readonly reason: string }
     'session/queue-item-not-found': { readonly itemId: MessageId }
+    'session/jobs-unsettled': { readonly count: number }
     'session/steer-unavailable': { readonly itemId: MessageId }
     'session/title-invalid': { readonly sessionId: SessionId }
     'session/fork-unavailable': { readonly sessionId: SessionId }
@@ -305,8 +306,9 @@ export interface SessionUpdateQueueValue {
   readonly accepted: true
 }
 
-/** Active-turn cancellation request. */
+/** Ordinary Session cancellation. Omitted scope retains single-turn cancellation. */
 export interface SessionCancelRequest {
+  readonly scope?: 'turn' | 'task'
   readonly sessionId: SessionId
 }
 

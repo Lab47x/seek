@@ -117,11 +117,11 @@ export interface ISession {
    */
   updateQueue(itemId: MessageId, action: QueueAction): Promise<RemoteResult<{ accepted: true }>>
   /**
-   * Cancel the running turn. Pending queued work remains and resumes in FIFO
-   * order after the Host reaches cancellation quiescence.
+   * Cancel running work, preserving pending input on the root.
+   * @param scope - task includes starting and active descendants. Worker views interrupt only that worker.
    * @returns acceptance, or the business error.
    */
-  cancel(): Promise<RemoteResult<{ accepted: true }>>
+  cancel(scope?: 'task' | 'turn'): Promise<RemoteResult<{ accepted: true }>>
   /**
    * Rename this session (explicit user title; pins it against automatic
    * regeneration).

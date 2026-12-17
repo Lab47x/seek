@@ -231,7 +231,10 @@ export function SubagentHeaderLineage({
     const summary = state.byId[lineageSessionId]
     return summary?.origin === 'subagent' ? summary.parentId : undefined
   })
-  if (parentId === undefined) return null
+  const active = useSessions(state => state.projectionsBySession[lineageSessionId]?.values.codingPhases?.active)
+  if (parentId === undefined) {
+    return active == null ? null : <span className={css.phase} role="status">{t(`phase.${active}`)}</span>
+  }
   return (
     <Switcher
       key={`switcher:${lineageSessionId}`}

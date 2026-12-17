@@ -1305,6 +1305,32 @@ describe('continuable model selection', () => {
     }
   })
 
+  it('abandons a cold selection cancelled on entry to restored maintenance', async () => {
+    const { ctx, parent } = await setup([textResponse('done')])
+    const target = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+    await target.result
+    const before = await loadStoredSession(ctx.sessionPersistence, target.childId)
+    const choice = new AbortController()
+    const off = ctx.on('agent/created', ({ agent }) => {
+      if (agent.id !== target.childId) return
+      const maintain = agent.runMaintenance.bind(agent)
+      agent.runMaintenance = job => maintain((signal) => {
+        choice.abort()
+        return job(signal)
+      })
+    })
+    try {
+      await expect(ctx.subagents.selectModel(target.childId, { provider: 'mock', model: 'cancelled' }, { kind: 'user' }, choice.signal))
+        .rejects.toMatchObject({ name: 'AbortError' })
+      expect(ctx.agents.get(target.childId)).toBeUndefined()
+      const after = await loadStoredSession(ctx.sessionPersistence, target.childId)
+      expect(after.events.slice(before.events.length).some(event => event.type === 'model/selection')).toBe(false)
+    } finally {
+      off()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('rejects a cold choice when a creation listener wakes its maintenance restoration', async () => {
     const { ctx, parent } = await setup([textResponse('done'), 'hang'])
     parkParent(ctx, parent)
@@ -2787,7 +2813,130 @@ describe('continuable durability and teardown', () => {
     }
   })
 
-  it('awaits and rolls back an admitted materialization below a scoped root', async () => {
+  it.each(['prompt', 'selection', 'attachment', 'lock', 'other root'] as const)(
+    'fences a request delayed in %s only for the stopped root',
+    async (operation) => {
+      const { ctx, parent, adapter } = await setup([textResponse('first'), textResponse('fresh')])
+      parkParent(ctx, parent)
+      const first = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+      await first.result
+      const { childId } = first
+      const entered = Promise.withResolvers<undefined>()
+      const release = Promise.withResolvers<undefined>()
+      const other = await ctx.agentLoop.create(brandString<SessionId>('other'), { provider: 'mock', model: 'mock' })
+      const query = ctx.sessionQuery
+      const observe = query.observeSession.bind(query)
+      const pause = async () => {
+        entered.resolve(undefined)
+        await release.promise
+      }
+      const spy = vi.spyOn(query, 'observeSession').mockImplementationOnce(async (...args) => {
+        if (operation !== 'lock') await pause()
+        return observe(...args)
+      })
+      try {
+        let pending: Promise<unknown>
+        if (operation === 'lock') {
+          const lock = managerState(ctx).locks
+          const held = lock.run(childId, () => release.promise)
+          const enqueue = lock.run.bind(lock)
+          vi.spyOn(lock, 'run').mockImplementationOnce((id, fn) => {
+            entered.resolve(undefined)
+            return enqueue(id, fn)
+          })
+          pending = Promise.all([held, queuePrompt(ctx, childId, message('old'))])
+        } else if (operation === 'selection') {
+          pending = ctx.subagents.selectModel(childId, { provider: 'mock', model: 'old' }, { kind: 'user' }, testSignal)
+        } else if (operation === 'attachment') {
+          ctx.provide('attachments', { admitPromptContent: async () => {
+            await pause()
+            return message('old')
+          } } as never)
+          pending = ctx.subagents.prompt({
+            childSessionId: childId, requestId: 'attachment' as SubagentPromptRequestId, delivery: 'queue',
+            content: [{ type: 'image', mediaType: 'image/png', data: 'aGk=' }],
+          }, testSignal)
+        } else {
+          pending = queuePrompt(ctx, childId, message('old'))
+        }
+        await entered.promise
+        await ctx.subagents.stopTask(operation === 'other root' ? other : parent)
+        release.resolve(undefined)
+        if (operation === 'other root') {
+          await pending
+        } else {
+          await expect(pending).rejects.toMatchObject({
+            code: operation === 'attachment' ? 'subagent/delivery-unavailable' : 'DRAINING',
+          })
+          expect(ctx.subagents.capacityOf(parent).running).toBe(0)
+          expect(adapter.requests).toHaveLength(1)
+          await queuePrompt(ctx, childId, message('fresh'))
+        }
+        await waitNoActivation(ctx, childId)
+        expect(adapter.requests.map(request => request.model)).toEqual(['mock', 'mock'])
+      } finally {
+        release.resolve(undefined)
+        spy.mockRestore()
+        await ctx.fiber.dispose()
+      }
+    },
+  )
+
+  it('fences and joins an idle root’s active workers while preserving queued work for the next wake', async () => {
+    const gate = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([
+      { chunks: textResponse('working'), gate: gate.promise },
+      { chunks: textResponse('next') },
+    ])
+    const { ctx, parent } = await setupWith(adapter)
+    try {
+      const child = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+      parent.inject(createUserMessage({ content: message('queued'), source: { kind: 'user' } }))
+      const stopping = ctx.subagents.stopTask(parent)
+      expect(ctx.subagents.stopTask(parent)).toBe(stopping)
+      expect(adapter.requests[0]?.signal?.aborted).toBe(true)
+      await expect(ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' }))
+        .rejects.toMatchObject({ code: 'DRAINING' })
+      gate.resolve(undefined)
+      await stopping
+      expect(parent.status).toBe('idle')
+      expect(ctx.agents.get(child.childId)).toBeUndefined()
+      expect(ctx.subagents.capacityOf(parent).running).toBe(0)
+      expect(parent.inbox.nextStep[0]?.content).toEqual(message('queued'))
+      expect(adapter.requests).toHaveLength(1)
+      const next = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+      await expect(next.result).resolves.toMatchObject({ stopReason: 'completed' })
+    } finally {
+      gate.resolve(undefined)
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('enforces strict depth and local execution for caller-delivered workers before dispatch', async () => {
+    const { ctx, parent } = await setup(['hang'])
+    await subagentConfigs.get(ctx)!.update({ strictTask: true, maxDepth: 1 })
+    const start = vi.fn(async () => { throw new Error('unexpected external start') })
+    ctx.subagents.registerProvider({
+      name: 'external', inheritsParentContext: false,
+      capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: false },
+      start,
+    })
+    try {
+      const child = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+      const member = ctx.agents.get(child.childId)!
+      await expect(ctx.subagents.startActivation({ ...startSpec(member), delivery: 'caller', maxDepth: 10 }))
+        .rejects.toMatchObject({ code: 'DEPTH_EXCEEDED' })
+      await expect(ctx.subagents.startActivation({ ...startSpec(parent, 'external'), delivery: 'caller' }))
+        .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' })
+      expect(start).not.toHaveBeenCalled()
+      await ctx.subagents.stopTask(parent)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it.each(['drain', 'stop'] as const)('joins startup rollback on %s below a scoped root', async (mode) => {
     const { ctx, parent } = await setup([])
     const agents = managerState(ctx).ownerCtx.agents
     const create = agents.create.bind(agents)
@@ -2804,7 +2953,8 @@ describe('continuable durability and teardown', () => {
       const starting = ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
       const childId = await published.promise
       let drainResolved = false
-      const drained = ctx.subagents.drainDescendants([parent]).then(() => {
+      const request = mode === 'drain' ? ctx.subagents.drainDescendants([parent]) : ctx.subagents.stopTask(parent)
+      const drained = request.then(() => {
         drainResolved = true
       })
       await Promise.resolve()

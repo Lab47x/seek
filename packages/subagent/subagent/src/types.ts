@@ -45,6 +45,8 @@ export interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'labe
    * Omission selects the first free `agent-N`.
    */
   readonly name?: string
+  /** A local task whose log remains readable but accepts no further input or model selection. */
+  readonly oneShot?: true
   /** Optional reserved identity for a local child; external backends allocate their own ids. */
   readonly childId?: SessionId
   /** Cancellation before publication; callers own later cancellation through dispose. */

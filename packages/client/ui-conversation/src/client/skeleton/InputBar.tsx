@@ -14,6 +14,7 @@
  */
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { activeWorker } from '../active-worker.ts'
 import type { ChangeEvent, KeyboardEvent, MouseEvent } from 'react'
 import clsx from 'clsx'
 import {
@@ -51,7 +52,7 @@ export const InputBar = memo(function InputBar({
   toggleCommandMenu, stop, retry, t,
   renderSlot, renderSlotChain, useBusyEnter, useFileUploads, useNotices, useLexicon, useMenuLauncher, useStopShortcut,
   useAccess, useMobile, useDocumentPortal,
-  useProjection, sessionId, variant, occurrence, disabled: inert = false, blocked,
+  useProjection, useSessions, useSessionStatus, sessionId, variant, occurrence, disabled: inert = false, blocked,
   workspacePickerOpen = false, onRequestWorkspace,
   placeholder, accessory,
 }: InputBarProps) {
@@ -67,7 +68,8 @@ export const InputBar = memo(function InputBar({
   const promptDenied = useAccess('session/prompt') === false
   const cancelDenied = useAccess('session/cancel') === false
   const uploadDenied = useAccess('fileUploads/upload') === false
-  const stopAction = cancelDenied ? undefined : stop
+  const stopping = useSession(s => s.stopping) === true
+  const stopAction = cancelDenied || stopping ? undefined : stop
   void useLexicon // hook seat stays bound by the inject compartment; text-ref decoration rides the shell's editor transforms
   const commandMenuOpen = useMenuLauncher(source => source === 'command')
   const [activity, setActivity] = useState(false)
@@ -84,6 +86,11 @@ export const InputBar = memo(function InputBar({
   const submissionPending = useSession(s => s.pendingSubmissions.length > 0) ?? false
   const subagent = useSession(s => s.subagent) ?? null
   const removed = useSession(s => s.removed) ?? false
+  const rows = useSessions(s => sessionId !== undefined && !removed && !running && subagent === null ? s.byId : undefined)
+  const worker = useSessionStatus(statuses => rows === undefined || sessionId === undefined
+    ? undefined
+    : activeWorker(sessionId, rows, statuses))
+  const stopLabel = stopping ? t('input.stopping') : t(subagent === null ? 'input.stopTask' : 'input.stop')
   // Plan mode swaps the composer placeholder (the projection is the folded
   // host value; owner-prop placeholders — hero, session-unavailable — win).
   const planActive = useProjection('plan', plan => plan !== undefined && (plan.pending ? !plan.active : plan.active))
@@ -135,6 +142,10 @@ export const InputBar = memo(function InputBar({
   useEffect(() => {
     if (promptError === null) return
     const { error } = promptError
+    if (error.code === 'session/jobs-unsettled') {
+      showToast(t('input.jobsUnsettled', { count: error.details.count }))
+      return
+    }
     if (error.code === 'session/writer-held') {
       showToast(t('error.sessionInUse'))
       return
@@ -376,18 +387,19 @@ export const InputBar = memo(function InputBar({
   // pending upload) over a non-empty draft that is neither a claimed command
   // nor a `/` line headed for adjudication — so it never describes a delivery
   // the click cannot or does not perform; every other state keeps plain Send.
-  const primaryStops = running && steeringAvailable && !sending && (empty || blocked !== undefined)
-  const primaryRetries = !running && subagent === null && empty && retryableFailure !== undefined
+  const canStop = (running || stopping || worker !== undefined) && steeringAvailable
+  const primaryStops = canStop && (stopping || (!sending && (empty || blocked !== undefined)))
+  const primaryRetries = !canStop && subagent === null && empty && retryableFailure !== undefined
     && !pendingHumanInput && historyOpen && !submissionPending && !disabled && input.queue.length === 0
     && input.phase === 'plain' && retry !== undefined
   // Disabled native buttons may omit mouseleave; their tooltip must close from state.
   const primaryDisabled = primaryStops ? stopAction === undefined
     : (!primaryRetries && empty) || disabled || machineBusy || uploadsPending
-  const interruptible = running && steeringAvailable && sending
+  const interruptible = canStop && !primaryStops
   const primarySubmitMode = resolveSubmitMode(busyEnter, running, 'enter', steeringAvailable)
   const plainMessageDraft = !empty && input?.phase === 'plain' && !draft.trimStart().startsWith('/')
   const primaryLabel = primaryStops
-    ? t('input.stop')
+    ? stopLabel
     : sending
       ? t('input.sending')
       : primaryRetries
@@ -550,11 +562,11 @@ export const InputBar = memo(function InputBar({
               {renderSlot('conversation.input.activity', { locked, onActiveChange: setActivity })}
             </div>}
             {interruptible && !cancelDenied && (
-              <Tooltip label={t('input.stop')} shortcutKeys={stopKeys} side="top" delayMs={500} disabled={stopAction === undefined} portal>
+              <Tooltip label={stopLabel} shortcutKeys={stopKeys} side="top" delayMs={500} disabled={stopAction === undefined} portal>
                 <button
                   type="button"
                   className={css.primary}
-                  aria-label={t('input.stop')}
+                  aria-label={stopLabel}
                   disabled={stopAction === undefined}
                   onMouseDown={keepFocus}
                   onClick={stopAction}
@@ -566,22 +578,22 @@ export const InputBar = memo(function InputBar({
               </Tooltip>
             )}
             {(primaryStops ? cancelDenied : promptDenied) ? null : (
-              <Tooltip label={primaryStops ? t('input.stop') : primaryLabel} shortcutKeys={primaryStops ? stopKeys : undefined} side="top" delayMs={500} disabled={primaryDisabled} portal>
+              <Tooltip label={primaryLabel} shortcutKeys={primaryStops ? stopKeys : undefined} side="top" delayMs={500} disabled={primaryDisabled} portal>
                 <button
                   type="button"
                   className={css.primary}
                   aria-label={primaryLabel}
-                  aria-busy={sending}
-                  data-sending={sending ? '' : undefined}
+                  aria-busy={sending || stopping}
+                  data-sending={sending || stopping ? '' : undefined}
                   disabled={primaryDisabled}
                   onMouseDown={keepFocus}
                   onClick={onPrimary}
                 >
-                  {primaryStops ? (
+                  {primaryStops && !stopping ? (
                     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden>
                       <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
                     </svg>
-                  ) : sending ? (
+                  ) : sending || stopping ? (
                     <svg className={css.sendingSpinner} viewBox="0 0 16 16" width="16" height="16" aria-hidden>
                       <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeOpacity="0.35" strokeWidth="2" />
                       <path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />

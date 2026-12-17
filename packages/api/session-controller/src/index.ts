@@ -74,10 +74,12 @@ export interface Config {
   readonly nativeOpen?: never
   /** Positive integral milliseconds of list work before yielding between complete rows. */
   readonly listWorkSliceMs?: number
+  /** Milliseconds to wait for owned jobs after task cancellation before reporting uncertainty. */
+  readonly taskStopTimeoutMs?: number
 }
 
 /** Deployment policy after schema defaults have been applied. */
-type ResolvedConfig = Config & { readonly listWorkSliceMs: number }
+type ResolvedConfig = Config & { readonly listWorkSliceMs: number; readonly taskStopTimeoutMs: number }
 
 /** Host service backing the generated `ctx.remote.session` namespace. */
 export class SessionController extends TypertRemoteService {
@@ -99,6 +101,7 @@ export class SessionController extends TypertRemoteService {
   static Config: z<Config, ResolvedConfig> = z.object({
     nativeOpen: z.never().description('Moved to the workspace-files plugin configuration.'),
     listWorkSliceMs: z.natural().min(1).default(16),
+    taskStopTimeoutMs: z.natural().min(1).max(2147483647).default(5000),
   })
 
   private historyController!: HistoryController
@@ -110,6 +113,7 @@ export class SessionController extends TypertRemoteService {
   private controlState!: SessionControlController
   private listState!: ApiSessionList
   private readonly listWorkSliceMs: number
+  private readonly taskStopTimeoutMs: number
   private readonly promotions = new Set<Promise<void>>()
 
   /**
@@ -118,7 +122,9 @@ export class SessionController extends TypertRemoteService {
    */
   constructor(ctx: Context, config: Config) {
     super(ctx, 'sessionController', { namespace: 'session' })
-    this.listWorkSliceMs = SessionController.Config(config).listWorkSliceMs
+    const resolved = SessionController.Config(config)
+    this.listWorkSliceMs = resolved.listWorkSliceMs
+    this.taskStopTimeoutMs = resolved.taskStopTimeoutMs
   }
 
   protected async [Service.init](): Promise<void> {
@@ -126,7 +132,7 @@ export class SessionController extends TypertRemoteService {
     ctx.typert.resources.register('session', { resolve: resolveSessionResource })
     this.agents = new ApiSessionAgentController(ctx)
     this.agents.initialize()
-    this.commands = new SessionCommandController(ctx, this.agents, process.cwd())
+    this.commands = new SessionCommandController(ctx, this.agents, process.cwd(), this.taskStopTimeoutMs)
     ctx.effect(() => ctx.fileUploads.registerAgentResolver(async (sessionId) => {
       const result = await this.agents.resolveAgent(sessionId)
       if ('error' in result) throw result.error
@@ -344,12 +350,12 @@ export class SessionController extends TypertRemoteService {
   }
 
   /**
-   * Cancel one active Agent turn without dropping its pending inbox.
-   * @param request - Session whose active Agent turn is cancelled.
-   * @returns acknowledgement that cancellation was requested.
+   * Cancel a turn or its whole task without dropping the root inbox.
+   * @param request - ordinary Session and optional task-wide scope.
+   * @returns acknowledgement after cancellation, including task teardown when requested.
    */
   @Remote('cancel')
-  cancel(request: SessionCancelRequest): SessionCancelValue {
+  async cancel(request: SessionCancelRequest): Promise<SessionCancelValue> {
     return this.commands.cancel(request)
   }
 

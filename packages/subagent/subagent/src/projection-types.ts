@@ -4,7 +4,40 @@
  * @module @deepseek-ai/dsh-subagent/projection-types
  */
 
+import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
+import type { CheckoutId } from '@deepseek-ai/dsh-workspace-changes/types'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
+
+/** Three sequential coding handoffs, each performed by a fresh worker. */
+export type CodingPhase = 'reproduce' | 'edit' | 'verify'
+
+/** Lead-owned evidence from a single worker and independent worktree and check observations. */
+export type CodingPhaseEvidence = {
+  kind: 'coding-phase'
+  phase: CodingPhase
+  objective: string
+  check: string
+  paths: string[]
+  childId: SessionId
+  status: 'verified' | 'returned' | 'blocked' | 'passed'
+  checkout: CheckoutId
+  instruction: number
+  directory: number
+  policy: string
+  checkCallId: ToolCallId | null
+  outcome: 'missing' | 'denied' | 'stopped' | 'timed-out' | 'promoted' | 'inconclusive' | 'passed' | 'failed'
+  duplicate: boolean
+  mutations: { path: string; before: string | null; after: string; callId: ToolCallId }[]
+  usage: { calls: number; tools: number; refused: number; input: number; output: number; cached: number; incomplete: boolean }
+  blockerCode: 'none' | 'worker' | 'conflict' | 'check' | 'scope' | 'uncertain' | 'limit'
+  next: CodingPhase | 'done'
+  base: string
+  revision: string
+  changed: string[]
+  answer: string
+  blocker: string
+  exitCode: number | null
+}
 
 /** Known child modes with their creation labels and names, shared by catalog views. */
 export type KnownSubagentCatalogFields =
@@ -96,6 +129,12 @@ export type SubagentIdentityProjection =
 
 declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionMap {
+    /** Latest evidence for each step of the lead's active coding plan, in execution order. */
+    codingPhases: {
+      active: CodingPhase | null
+      entries: CodingPhaseEvidence[]
+      recovery?: 'requested' | 'uncertain' | 'reconcile' | null
+    }
     /** Direct children in parent catalog event order, excluding fork-inherited facts. */
     subagentCatalog: SubagentCatalogEntry[]
     /** Active-turn duration and latest closed-turn completion for a descriptor-backed subagent session. */

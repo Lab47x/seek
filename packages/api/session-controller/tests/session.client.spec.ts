@@ -841,6 +841,18 @@ describe('paging', () => {
 describe('prompt and cancel errors', () => {
   const CHILD = { parentSessionId: PARENT, childSessionId: SID, mode: 'continuable' } as const
 
+  it('keeps Stop pending until every outstanding acknowledgement arrives', async ({ mock, start }) => {
+    const session = await sessionBench(mock, start, SID)
+    const receipt = Promise.withResolvers<{ ok: true; value: { accepted: true } }>()
+    mock.remote.session.cancel.mockImplementationOnce(() => receipt.promise)
+    const first = session.cancel('task')
+    await session.cancel('task')
+    expect(session.getSnapshot().stopping).toBe(true)
+    receipt.resolve({ ok: true, value: { accepted: true } })
+    await first
+    expect(session.getSnapshot().stopping).toBeUndefined()
+  })
+
   it('routes an addressed child through non-activating history, continuation prompt, and interrupt only', async ({ mock, start }) => {
     const session = await sessionBench(mock, start, SID, { address: CHILD })
     await session.open()

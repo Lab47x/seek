@@ -26,6 +26,12 @@
       maxTools: 256
       reserveCalls: 2
 
+- id: subagent
+  config:
+    strictTask: true
+    maxActiveSubagents: 4
+    maxDepth: 1
+
 - id: system-prompt
   config:
     personaPrefix: >-

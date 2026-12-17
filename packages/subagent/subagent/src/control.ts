@@ -13,6 +13,7 @@ import { SubagentError } from './error.ts'
 
 const SESSION_ID_SCHEMA = z.string().min(1)
 const CONTROL_ID_SCHEMAS = {
+  'subagent.retryPhase': z.object({ sessionId: SESSION_ID_SCHEMA, childId: SESSION_ID_SCHEMA }).strict(),
   'subagent.prompt': z.object({
     childSessionId: SESSION_ID_SCHEMA,
     delivery: z.enum(['queue', 'steer']),

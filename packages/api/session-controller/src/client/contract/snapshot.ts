@@ -71,6 +71,8 @@ export interface SessionSnapshot {
   /** Local prompt-submission echoes the Host accepted and that are not yet observed as durable events or queue occurrences. */
   readonly pendingSubmissions: readonly PendingSubmission[]
   readonly running: boolean
+  /** A Stop request awaits Host settlement, even if the driver is idle. */
+  readonly stopping?: true
   readonly subagent: {
     readonly address: SubagentAddress
   } | null

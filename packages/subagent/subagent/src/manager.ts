@@ -22,14 +22,14 @@ import type { SessionObservation, SessionQueryEngine } from '@deepseek-ai/dsh-se
 import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import {
   appendDelegatedPolicyOverrides, applyChildComposition, captureDelegatedPolicyOverrides,
-  childSessionMeta, resolveChildAgentOptions, resolveChildDepth,
+  childSessionMeta, resolveChildAgentOptions, resolveChildDepth, SubagentDepthError,
 } from './child-agent.ts'
 import type { ChildComposition, DelegatedPolicyOverrides } from './child-agent.ts'
 import {
   createAgentMessage, createSettlementMessage, withResultDeliveryGuidance,
 } from './continuation-messages.ts'
 import { installSubagentArchiveAdmission } from './archive-admission.ts'
-import { foldSubagentDescriptor, snapshotSubagentDescriptor } from './descriptor.ts'
+import { foldSubagentDescriptor, snapshotSubagentDescriptor, SUBAGENT_DESCRIPTOR_VERSION } from './descriptor.ts'
 import type { SubagentDescriptorData } from './descriptor.ts'
 import { catalogNames, establishCatalogChild, establishExternalCatalogChild } from './catalog.ts'
 import { SubagentError } from './error.ts'
@@ -70,6 +70,8 @@ interface SubagentHost {
   catalogOf(session: Session): readonly SubagentCatalogEntry[]
   /** Publish lifecycle events through the owning service's scoped dispatcher. */
   readonly emitLifecycle: LifecycleEmitter
+  /** An absolute limit identifies a task restricted to local workers. */
+  taskDepthLimit(): number | undefined
 }
 
 /** Inputs shared by fresh and resumed Activation materialization. */
@@ -155,6 +157,11 @@ export class SubagentManager {
   private readonly ownerCtx: Context
   /** Exact subagent tree roots whose host teardown has closed admission. */
   private readonly closingRoots = new Set<Agent>()
+  /** User stops fence only the affected live tree and only through quiescence. */
+  private readonly stopping = new WeakMap<Agent, Promise<void>>()
+  /** The cutoff also covers requests still resolving a target, even after Stop finishes. */
+  private readonly stoppedAt = new WeakMap<Agent, number>()
+  private epoch = 0
   /** Sibling names held by creations that have not committed their catalog entry. */
   private readonly names = new SiblingNameReservations()
   private draining = false
@@ -310,6 +317,57 @@ export class SubagentManager {
   async drainDescendants(parents: readonly Agent[]): Promise<void> {
     const roots = new Set(parents.filter(root => this.ctx.agents.get(root.id) === root && this.rootOf(root) === root))
     for (const root of roots) this.closingRoots.add(root)
+    await this.stopDescendants(roots)
+  }
+
+  /** Capture before attachment admission, target lookup, or waiting for a child lock. */
+  get admissionEpoch(): number {
+    return this.epoch
+  }
+
+  private assertCurrent(root: Agent, epoch: number): void {
+    this.assertAdmitting(root)
+    if (epoch < (this.stoppedAt.get(root) ?? 0)) {
+      throw new SubagentError('The task stopped before delivery. Submit a new request to continue.', 'DRAINING')
+    }
+  }
+
+  private assertResumable(agent: Agent): void {
+    if (this.host.identityOf(agent.session)?.mode === 'one-shot') {
+      throw new SubagentError('This worker is view-only. Start a fresh task.', 'NOT_RESUMABLE')
+    }
+  }
+
+  /**
+   * Fence new admissions synchronously, including reentrant cancellation listeners.
+   * @param root - exact ordinary Agent targeted by a task stop.
+   * @returns the same completion for concurrent requests through the last release.
+   */
+  stopTask(root: Agent): Promise<void> {
+    if (this.rootOf(root) !== root) {
+      throw new SubagentError('task cancellation requires the live root', 'UNAUTHORIZED')
+    }
+    const existing = this.stopping.get(root)
+    if (existing !== undefined) return existing
+    const stop = Promise.withResolvers<void>()
+    this.stopping.set(root, stop.promise)
+    void this.stopTree(root).finally(() => {
+      this.stoppedAt.set(root, ++this.epoch)
+      this.stopping.delete(root)
+    }).then(stop.resolve, stop.reject)
+    return stop.promise
+  }
+
+  /** Keep the fence closed until startup rollbacks, child releases and the root driver all settle. */
+  private async stopTree(root: Agent): Promise<void> {
+    root.cancel({ kind: 'user' }, { keepInbox: true })
+    const settled = await Promise.allSettled([this.stopDescendants(new Set([root])), root.whenIdle()])
+    for (const item of settled) {
+      if (item.status === 'rejected') throw item.reason
+    }
+  }
+
+  private async stopDescendants(roots: ReadonlySet<Agent>): Promise<void> {
     const pending = [...this.materializations].filter(item => roots.has(item.root))
     for (const item of pending) item.controller.abort()
     const targets = [...this.resident.values()].filter(item => roots.has(item.root))
@@ -359,11 +417,9 @@ export class SubagentManager {
       const childDepth = resolveChildDepth(parent, spec.maxDepth)
       const agentOptions = resolveChildAgentOptions(parent, spec.agentOptions, childDepth)
       const initialModel = requireInitialModel(agentOptions)
-      const descriptor = snapshotSubagentDescriptor({
-        mode: 'continuable',
-        provider: spec.provider,
-        label: spec.label,
-      })
+      const descriptor: SubagentDescriptorData = spec.oneShot
+        ? { version: SUBAGENT_DESCRIPTOR_VERSION, mode: 'one-shot', provider: spec.provider, label: spec.label }
+        : snapshotSubagentDescriptor({ mode: 'continuable', provider: spec.provider, label: spec.label })
       // Capture before the first await: a later parent switch belongs to the
       // parent's future, not to this child.
       const delegatedPolicies = captureDelegatedPolicyOverrides(parent)
@@ -639,12 +695,14 @@ export class SubagentManager {
    * @param childId - durable continuable subagent session id.
    * @param content - model-visible prompt blocks.
    * @param options - inbox destination, durable attribution, and cancellation before acceptance.
+   * @param epoch - admission cutoff captured before admitting attachments.
    * @returns the accepted durable message id.
    */
   async deliverPrompt(
     childId: SessionId,
     content: ContentBlock[],
     options: Pick<ChildDeliveryOptions, 'delivery' | 'source' | 'signal'>,
+    epoch = this.epoch,
   ): Promise<MessageId> {
     options.signal.throwIfAborted()
     let root = this.resident.get(childId)?.root
@@ -652,6 +710,7 @@ export class SubagentManager {
       using source = await this.observeContinuation(childId, options.signal)
       ;({ root } = await this.resolveCreationAncestry(source, options.signal))
     }
+    this.assertCurrent(root, epoch)
     return this.deliverToMember(root, childId, content, options)
   }
 
@@ -672,6 +731,7 @@ export class SubagentManager {
     signal: AbortSignal,
   ): Promise<ModelSelection> {
     signal.throwIfAborted()
+    const epoch = this.epoch
     const selected = { ...selection }
     const ancestry = this.resident.get(childId)
     let root: Agent
@@ -682,6 +742,7 @@ export class SubagentManager {
       using source = await this.observeContinuation(childId, signal)
       ;({ root, ancestors } = await this.resolveCreationAncestry(source, signal))
     }
+    this.assertCurrent(root, epoch)
     this.authorizeSelection(childId, root, ancestors, authority)
     return this.trackStartup(root, signal, async (signal) => {
       while (true) {
@@ -692,11 +753,12 @@ export class SubagentManager {
           if (activation === undefined) {
             await this.validateModelSelection(this.ctx, selected, signal)
             const restored = await this.restoreTarget(root, childId, signal, selected)
-            await this.selectWhileMaintained(restored, selected, root, authority)
+            await this.selectWhileMaintained(restored, selected, root, authority, signal)
             return { selected }
           }
           if (activation.root !== root) throw new SubagentError('target belongs to another subagent tree', 'UNAUTHORIZED')
           const { handle } = requireLocalActivation(activation)
+          this.assertResumable(handle.agent)
           await this.validateModelSelection(this.ctx, selected, signal)
           signal.throwIfAborted()
           this.authorizeSelection(childId, root, activation.ancestors, authority)
@@ -745,7 +807,7 @@ export class SubagentManager {
    * `CONTINUATION_UNAVAILABLE`, and the release cancels the started turn.
    */
   private async selectWhileMaintained(
-    activation: Activation, selection: ModelSelection, root: Agent, authority: SubagentInterruptAuthority,
+    activation: Activation, selection: ModelSelection, root: Agent, authority: SubagentInterruptAuthority, signal: AbortSignal,
   ): Promise<void> {
     let closed: Promise<void> | undefined
     const close = (): Promise<void> => closed ??= this.close(activation, () => this.finishDisposal(activation, false))
@@ -756,6 +818,7 @@ export class SubagentManager {
         maintained = agent.runMaintenance(async () => {
           try {
             this.authorizeSelection(activation.childId, root, activation.ancestors, authority)
+            signal.throwIfAborted()
             await this.recordSelection(agent, selection)
           } finally {
             // Begin release while this task owns the idle phase; the outer finally observes its outcome.
@@ -864,7 +927,7 @@ export class SubagentManager {
    * Reject new work from closing members or subagent trees.
    * @param agent - exact live caller whose instance and subagent tree must admit work.
    */
-  private assertAdmitting(agent: Agent): void {
+  assertAdmitting(agent: Agent): void {
     const closing = this.closingTeardownFor(agent)
     if (closing === undefined) {
       if (this.resident.get(agent.id)?.closing !== undefined) {
@@ -888,6 +951,13 @@ export class SubagentManager {
   private materialize(inputs: MaterializeInputs): Promise<Activation> {
     this.assertAdmitting(inputs.root)
     inputs.signal.throwIfAborted()
+    const limit = this.host.taskDepthLimit()
+    if (limit !== undefined) {
+      if (inputs.kind === 'external') {
+        throw new SubagentError('strict tasks require a local worker with metered execution', 'UNSUPPORTED_CAPABILITY')
+      }
+      if (inputs.ancestors.length > limit) throw new SubagentDepthError(inputs.ancestors.length, limit)
+    }
     // Maintenance runs no work, so it does not compete for execution capacity.
     const releaseSlot = inputs.kind === 'local' && inputs.maintenance === true
       ? () => {}
@@ -960,7 +1030,7 @@ export class SubagentManager {
   private closingTeardownFor(agent: Agent): Agent | 'manager' | undefined {
     if (this.draining) return 'manager'
     const root = this.rootOf(agent)
-    return this.closingRoots.has(root) ? root : undefined
+    return this.closingRoots.has(root) || this.stopping.has(root) ? root : undefined
   }
 
   /**
@@ -1370,10 +1440,17 @@ export class SubagentManager {
   private async deliverToMember(
     root: Agent, childId: SessionId, content: ContentBlock[], options: ChildDeliveryOptions,
   ): Promise<MessageId> {
+    const epoch = this.epoch
+    const authorize = options.authorize
+    options = { ...options, authorize: () => {
+      this.assertCurrent(root, epoch)
+      authorize?.()
+    } }
     while (true) {
-      this.assertAdmitting(root)
+      this.assertCurrent(root, epoch)
       options.signal.throwIfAborted()
       const result = await this.locks.run(childId, async () => {
+        this.assertCurrent(root, epoch)
         if (childId === root.id) {
           if (contentHasImage(content)) await this.assertImageCapable(root, options.signal)
           options.signal.throwIfAborted()
@@ -1390,7 +1467,7 @@ export class SubagentManager {
           return { messageId: await this.submitMaterialized(restored, content, options, root) }
         }
         if (activation.root !== root) throw new SubagentError('target belongs to another subagent tree', 'UNAUTHORIZED')
-        requireLocalActivation(activation)
+        this.assertResumable(requireLocalActivation(activation).handle.agent)
         if (activation.closing === undefined && contentHasImage(content)) {
           await this.assertImageCapable(requireLocalActivation(activation).handle.agent, options.signal)
         }
@@ -1441,7 +1518,8 @@ export class SubagentManager {
           { cause: error },
         )
       }
-      if (descriptor === undefined || descriptor.mode !== 'continuable') {
+      // Legacy phase descriptors marked the guarded worker continuable and stored only its label.
+      if (descriptor === undefined || descriptor.mode !== 'continuable' || /^\[Seek · (reproduce|edit|verify)\] /.test(descriptor.label)) {
         throw new SubagentError(
           `subagent "${childId}" has no supported continuation state and cannot be resumed; choose a different target`,
           'NOT_RESUMABLE',

@@ -4,6 +4,8 @@ import type { Shortcuts } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { UiSession } from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
+import { activeWorker } from './active-worker.ts'
 import { StopSequence } from './stop-sequence.ts'
 
 /**
@@ -13,6 +15,7 @@ import { StopSequence } from './stop-sequence.ts'
  * @param openTurn - stable current-turn source for a live Session binding.
  * @param uiSession - effective pending interaction of each Session.
  * @param cancel - scoped stop operation that preserves Queue and reports failures.
+ * @param statuses - live worker statuses for an idle lead.
  * @returns disposer releasing the input subscription, pending watches and expiry timer.
  */
 export function installStopShortcut(
@@ -21,6 +24,7 @@ export function installStopShortcut(
   openTurn: (binding: SessionBinding) => ObservableSnapshot<number | undefined>,
   uiSession: UiSession,
   cancel: (sessionId: SessionId) => void,
+  statuses: ObservableSnapshot<SessionStatusSnapshot>,
 ): () => void {
   let unwatch = (): void => {}
   const sequence = new StopSequence(() => shortcuts.stopSequenceMs, () => {
@@ -43,12 +47,15 @@ export function installStopShortcut(
     const binding = sessions.binding(sessionId)
     if (binding === undefined) { reset(); return }
     const turnSource = openTurn(binding)
-    const currentTurn = (): number | undefined => {
+    const currentTurn = (): number | SessionId | undefined => {
       const session = binding.session.getSnapshot()
-      if (!session.running || session.removed
+      if (session.removed
         || (session.subagent !== null && session.subagent.address.mode !== 'continuable')
         || uiSession.pendingInteractions.getSnapshot().get(sessionId) !== undefined) return undefined
-      return turnSource.getSnapshot()
+      if (session.running) return turnSource.getSnapshot()
+      return session.subagent === null
+        ? activeWorker(sessionId, sessions.list.getSnapshot().byId, statuses.getSnapshot())
+        : undefined
     }
     const turn = currentTurn()
     if (turn === undefined) { reset(); return }
@@ -59,6 +66,7 @@ export function installStopShortcut(
       if (sessions.binding(sessionId) !== binding || currentTurn() !== turn) reset()
     }
     const disposers = [turnSource.subscribe(changed), binding.session.subscribe(changed), uiSession.pendingInteractions.subscribe(changed)]
+    if (typeof turn === 'string') disposers.push(sessions.list.subscribe(changed), statuses.subscribe(changed))
     unwatch = () => { for (const dispose of disposers) dispose() }
   })
   return () => { off(); reset() }

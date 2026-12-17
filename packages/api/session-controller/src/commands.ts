@@ -1,5 +1,6 @@
 /** Session commands whose activation policy is explicit at each Remote method. */
 
+import type {} from '@deepseek-ai/dsh-jobs'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { continuationProjectionDefinition, type ContinuationState } from './continuation.ts'
 
@@ -110,11 +111,13 @@ export class SessionCommandController {
    * @param ctx - Host context carrying Agent, model, attachment, title, and Workspace services.
    * @param agents - sole owner of create, resume, and Agent composition.
    * @param defaultCwd - project directory used when create names neither a Workspace nor a cwd.
+   * @param taskStopTimeoutMs - wait bound for live task jobs. Omission reports outstanding jobs immediately.
    */
   constructor(
     private readonly ctx: Context,
     private readonly agents: ApiSessionAgentController,
     private readonly defaultCwd: string,
+    private readonly taskStopTimeoutMs?: number,
   ) {}
 
   /**
@@ -516,6 +519,9 @@ export class SessionCommandController {
       throw new RemoteError('session/queue-item-not-found', 'queued item is no longer pending', { itemId: request.itemId })
     }
     const { target, message } = located
+    if (message.source.kind === 'subagent-phase-retry') {
+      throw new RemoteError('session/queue-item-not-found', 'recovery requests are managed by the Host', { itemId: request.itemId })
+    }
     if (request.action.kind === 'steer' && (target !== 'next-turn' || agent.status !== 'running')) {
       throw new RemoteError('session/steer-unavailable', 'current turn no longer accepts steering', { itemId: request.itemId })
     }
@@ -547,10 +553,10 @@ export class SessionCommandController {
 
   /**
    * Cancel one live ordinary Agent while retaining pending inbox work.
-   * @param request - Session whose active Agent turn is cancelled.
-   * @returns acknowledgement that cancellation was requested.
+   * @param request - ordinary Session and optional task-wide scope.
+   * @returns acknowledgement after cancellation, including task teardown when requested.
    */
-  cancel(request: SessionCancelRequest): SessionCancelValue {
+  async cancel(request: SessionCancelRequest): Promise<SessionCancelValue> {
     const agent = this.ctx.agents.get(request.sessionId)
     if (agent === undefined) {
       throw new RemoteError(
@@ -562,8 +568,32 @@ export class SessionCommandController {
     if (hasApiSessionSubagentOwner(agent.session)) {
       throw apiSessionSubagentOwnershipError(request.sessionId)
     }
-    agent.cancel({ kind: 'user' }, { keepInbox: true })
+    const children = request.scope === 'task' ? this.ctx.get('subagents') : undefined
+    if (children !== undefined) {
+      await children.stopTask(agent)
+    } else {
+      agent.cancel({ kind: 'user' }, { keepInbox: true })
+      if (request.scope === 'task') await agent.whenIdle()
+    }
+    if (request.scope === 'task') await this.stopJobs(agent.id)
     return { accepted: true }
+  }
+
+  /** Stop only owned work. Unowned jobs can also appear in a Session's list. */
+  private async stopJobs(sessionId: SessionId): Promise<void> {
+    const jobs = this.ctx.get('jobs')
+    if (jobs === undefined) return
+    const owned = jobs.list(sessionId).filter(job => job.owner === sessionId && (job.status === 'running' || job.status === 'stopping'))
+    const results = await Promise.allSettled(owned.map(async (job) => {
+      if (job.status === 'running') jobs.kill(job.id, sessionId)
+      const settled = this.taskStopTimeoutMs === undefined
+        ? jobs.get(job.id, sessionId)
+        : await jobs.wait(job.id, this.taskStopTimeoutMs, sessionId)
+      return settled.status === 'completed' || settled.status === 'killed'
+    }))
+    const count = results.filter(result => result.status === 'rejected' || !result.value).length
+    if (count > 0) throw new RemoteError('session/jobs-unsettled',
+      'Some jobs may still be running. Check their status before resuming.', { count })
   }
 
   private async resolveAgent(sessionId: SessionId): Promise<Agent> {

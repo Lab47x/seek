@@ -49,6 +49,8 @@ interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'label' | 's
    * Omission selects the first free `agent-N`.
    */
   readonly name?: string
+  /** A local task whose log remains readable but accepts no further input or model selection. */
+  readonly oneShot?: true
   /** Optional reserved identity for a local child; external backends allocate their own ids. */
   readonly childId?: SessionId
   /** Cancellation before publication; callers own later cancellation through dispose. */
@@ -477,6 +479,29 @@ startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>
  * @throws when the caller or its runtime owner is unavailable.
  */
 rootOf(caller: Agent): Agent
+
+/**
+ * Cancel the current task, including starting and resident children. Pending root
+ * input survives for a later wake. Do not await from a driver being cancelled.
+ * @param root - exact live ordinary Agent.
+ * @returns completion after root quiescence and child resource release.
+ */
+stopTask(root: Agent): Promise<void>
+
+/**
+ * Queue a bounded retry against one failed worker and its original task.
+ * @param request - owner Session and expected latest attempt.
+ * @param signal - cancellation before inbox acceptance.
+ * @returns whether this attempt is already requested or was just admitted.
+ */
+@Remote({ name: 'retryPhase', resources: { session: request => request.sessionId } }) retryPhase(request: { sessionId: SessionId; childId: SessionId }, signal: AbortSignal): Promise<{ accepted: boolean }>
+
+/**
+ * Run one phase and collect the host-observed check and Git evidence for its tool receipt.
+ * @param request - lead request with the original brief on Reproduce.
+ * @returns the worker receipt, including the next admissible step.
+ */
+runCodingPhase(request: CodingPhaseRequest): Promise<CodingPhaseEvidence>
 
 /**
  * Observe the shared concurrency capacity of the caller's subagent tree.
